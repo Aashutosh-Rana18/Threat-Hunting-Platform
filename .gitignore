@@ -1,0 +1,21 @@
+﻿# Secrets -- never commit real credentials
+.env
+
+# Dependencies
+frontend/node_modules/
+backend/__pycache__/
+backend/**/__pycache__/
+*.pyc
+
+# Build output
+frontend/dist/
+
+# Backups and reports (regenerable, shouldn't bloat the repo)
+backup_*/
+backup_*
+ARCHIVED_*.zip
+security_audit_*/
+security_audit_*
+pip-audit-report.txt
+locust-report.html
+engine_autostart.log

@@ -11,8 +11,8 @@ class ConnectionManager:
         # broadcast() can avoid leaking one tenant's telemetry to another.
         self.socket_org: dict[WebSocket, str] = {}
 
-    async def connect(self, channel: str, websocket: WebSocket, organization_id: str):
-        await websocket.accept()
+    async def connect(self, channel: str, websocket: WebSocket, organization_id: str, protocol=None):
+        await websocket.accept(subprotocol=protocol)
         self.channels.setdefault(channel, []).append(websocket)
         self.socket_org[websocket] = organization_id
 

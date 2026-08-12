@@ -1,0 +1,52 @@
+# Overlay for Test-Platform.ps1. Keep every test port on loopback.
+services:
+  postgres:
+    image: sentinelhunt-demo-postgres:patched
+    build:
+      context: ops
+      dockerfile: Dockerfile.lab
+      args:
+        BASE: postgres:16-alpine
+        POSTGRES_USER_SWITCH: "yes"
+    container_name: sentinelhunt-demo-postgres-1
+    ports: !reset []
+  redis:
+    image: sentinelhunt-demo-redis:patched
+    build:
+      context: ops
+      dockerfile: Dockerfile.redis
+    container_name: sentinelhunt-demo-redis-1
+    ports: !reset []
+  backend:
+    container_name: sentinelhunt-demo-backend-1
+    ports: !override ["127.0.0.1:38000:8000"]
+    environment:
+      ALLOWED_ORIGINS: http://localhost:35173
+  worker:
+    container_name: sentinelhunt-demo-worker-1
+  frontend:
+    container_name: sentinelhunt-demo-frontend-1
+    ports: !override ["127.0.0.1:35173:80"]
+    build:
+      args:
+        VITE_API_BASE_URL: http://localhost:38000
+        VITE_WS_BASE_URL: ws://localhost:38000
+  caddy:
+    profiles: ["tls"]
+    networks:
+      thap_net:
+        ipv4_address: 172.31.225.10
+  mailpit:
+    image: sentinelhunt-demo-mailpit:patched
+    build:
+      context: ops
+      dockerfile: Dockerfile.lab
+      args:
+        BASE: axllent/mailpit:latest
+    networks: [thap_net]
+    ports: ["127.0.0.1:38025:8025"]
+networks:
+  thap_net:
+    ipam:
+      config: !override
+        - subnet: 172.31.225.0/24

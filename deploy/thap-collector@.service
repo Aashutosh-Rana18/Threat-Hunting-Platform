@@ -1,0 +1,25 @@
+[Unit]
+Description=THAP telemetry input %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=thap-collector
+Group=thap-collector
+WorkingDirectory=/opt/thap
+EnvironmentFile=/etc/thap/%i.env
+Environment=THAP_SPOOL=/var/lib/thap-%i
+StateDirectory=thap-%i
+StateDirectoryMode=0700
+ExecStart=/opt/thap/.venv/bin/python /opt/thap/collectors/service_runner.py %i
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

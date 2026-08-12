@@ -17,8 +17,7 @@
   --color-signal-dim: #17766c;
 
   --color-threat-low: #4b5a6e;
-  --color-threat-moderate: #e6b94d;
-  --color-threat-suspicious: #e68a3d;
+  --color-threat-medium: #e68a3d;
   --color-threat-high: #e6543d;
   --color-threat-critical: #ff3b5c;
 }

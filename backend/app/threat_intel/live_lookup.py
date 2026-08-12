@@ -80,7 +80,8 @@ def _verdict_from_otx(result: dict) -> dict | None:
 
 def lookup_ip_live(ip: str) -> dict | None:
     """Live OTX reputation lookup for a RAW (pre-sanitization) IP address."""
-    if not ip or not settings.OTX_API_KEY:
+    from ipaddress import ip_address
+    if not ip or not settings.OTX_API_KEY or ip.startswith("IP_TOKEN_") or not ip_address(ip).is_global:
         return None
     cache_key = f"iocintel:ip:{ip}"
     cached = _cache_get(cache_key)
@@ -106,7 +107,7 @@ def lookup_hash_live(sha256: str) -> dict | None:
 
 def enrich_raw_event_with_live_intel(raw_dict: dict) -> dict:
     """
-    Call once, on the RAW event dict, before SanitizationEngine.sanitize().
+    Look up only public addresses and hashes retained after sanitization.
 
     Returns a dict keyed by raw field name, e.g.:
         {"destination_ip": {...verdict...}, "file_sha256": {...verdict...}}

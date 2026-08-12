@@ -25,8 +25,8 @@ export function Layout({ children }: { children: ReactNode }) {
   const navItems = ALL_NAV_ITEMS.filter((item) => !item.roles || (user && item.roles.includes(user.role)));
 
   return (
-    <div className="flex h-screen bg-void">
-      <aside className="flex w-60 flex-col border-r border-hairline bg-panel">
+    <div className="flex flex-col md:flex-row h-screen bg-void">
+      <aside className="flex w-full md:w-60 shrink-0 flex-col border-r border-hairline bg-panel">
         <div className="flex items-center gap-2 border-b border-hairline px-5 py-4">
           <div className="flex h-8 w-8 items-center justify-center rounded bg-signal/15 ring-1 ring-signal/30">
             <ShieldAlert size={16} className="text-signal" />
@@ -37,7 +37,7 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 py-3">
+        <nav className="flex md:block md:flex-1 whitespace-nowrap space-y-0.5 overflow-auto px-2 py-3">
           {navItems.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
@@ -86,7 +86,13 @@ export function Layout({ children }: { children: ReactNode }) {
             <Settings size={16} />
           </NavLink>
         </header>
-        <main className="flex-1 overflow-y-auto p-6">{children}</main>
+        {user && !user.is_approved && (
+          <div className="border-b border-threat-high/30 bg-threat-high/10 px-6 py-2 text-xs text-threat-high">
+            Your account is pending approval by an administrator of your organization. You can browse but
+            most data is hidden until you're approved.
+          </div>
+        )}
+        <main className="flex-1 overflow-y-auto p-3 md:p-6">{children}</main>
       </div>
     </div>
   );

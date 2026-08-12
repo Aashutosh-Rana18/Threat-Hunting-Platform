@@ -4,6 +4,7 @@ import { api, setToken } from '../lib/api';
 interface AuthUser {
   username: string;
   role: string;
+  is_approved: boolean;
 }
 
 type PendingKind = 'none' | 'mfa' | 'email_otp';
@@ -38,7 +39,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!localStorage.getItem('thap_token')) return;
     api.me()
       .then((me) => {
-        const fresh = { username: me.username, role: me.role };
+        const fresh = { username: me.username, role: me.role, is_approved: me.is_approved };
         localStorage.setItem('thap_user', JSON.stringify(fresh));
         setUser(fresh);
       })
@@ -59,11 +60,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const finishLogin = (res: { access_token?: string; role?: string; username?: string }) => {
     setToken(res.access_token || null);
-    const authUser = { username: res.username || '', role: res.role || '' };
+    // is_approved isn't in the login response (TokenResponse), so default to
+    // true optimistically and correct it immediately below via /me -- an
+    // unapproved user still can't actually do anything either way, since
+    // every permission-gated endpoint enforces this server-side regardless
+    // of what the UI thinks.
+    const authUser = { username: res.username || '', role: res.role || '', is_approved: true };
     localStorage.setItem('thap_user', JSON.stringify(authUser));
     setUser(authUser);
     setPendingToken(null);
     setPendingKind('none');
+    api.me().then((me) => {
+      const fresh = { username: me.username, role: me.role, is_approved: me.is_approved };
+      localStorage.setItem('thap_user', JSON.stringify(fresh));
+      setUser(fresh);
+    }).catch(() => {});
   };
 
   const login = useCallback(async (username: string, password: string) => {

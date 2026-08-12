@@ -3,6 +3,7 @@ Central application configuration.
 All secrets/config come from environment variables — nothing is hardcoded.
 """
 from functools import lru_cache
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,6 +12,7 @@ class Settings(BaseSettings):
 
     APP_NAME: str = "THAP - SentinelHunt AI"
     ENV: str = "development"
+    TLS_GATEWAY: bool = False
 
     # Database
     DATABASE_URL: str = "postgresql+psycopg2://thap:thap@localhost:5432/thap"
@@ -28,6 +30,7 @@ class Settings(BaseSettings):
     # Collector ingest key — separate service-account-style auth for machine-to-machine
     # telemetry agents, so agents never need a human user's password. Empty = disabled
     # (agents must use a normal user JWT instead).
+    COLLECTOR_ORGANIZATION_ID: str = ""
     COLLECTOR_INGEST_KEY: str = ""
 
     # A collector is considered stale (DEGRADED) if no event has arrived in this many
@@ -57,16 +60,37 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
 
+    # Alternative AI provider (used automatically if neither of the above is set)
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.0-flash"
+
     # CORS
     ALLOWED_ORIGINS: str = "http://localhost:5173"
 
-    # Email OTP (optional; empty SMTP_HOST = dev mode, codes logged to console instead of emailed)
+    # Email OTP (optional; empty SMTP_HOST = dev mode, use a private SMTP sink in development)
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
     SMTP_FROM: str = ""
     SMTP_USE_TLS: bool = True
+
+    @model_validator(mode="after")
+    def production_configuration(self):
+        if self.ENV.lower() == "production":
+            from urllib.parse import urlsplit
+            from sqlalchemy.engine import make_url
+            if not self.TLS_GATEWAY or not all(urlsplit(o.strip()).scheme == "https" and urlsplit(o.strip()).hostname
+                                               and "*" not in o for o in self.ALLOWED_ORIGINS.split(",")):
+                raise RuntimeError("Production requires a TLS gateway and explicit HTTPS origins")
+            keys = [self.JWT_SECRET_KEY, self.PSEUDONYMIZATION_HMAC_KEY]
+            if self.COLLECTOR_INGEST_KEY:
+                keys.append(self.COLLECTOR_INGEST_KEY)
+            if any(len(key.strip()) < 32 or "change_me" in key.lower() for key in keys) or len(set(keys)) != len(keys):
+                raise RuntimeError("Set distinct, non-default production secrets of at least 32 characters")
+            if make_url(self.DATABASE_URL).password in {None, "", "thap", "change_me", "postgres"}:
+                raise RuntimeError("Set a non-default production database password")
+        return self
 
 
 @lru_cache

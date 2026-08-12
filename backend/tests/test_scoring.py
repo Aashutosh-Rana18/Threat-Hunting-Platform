@@ -3,8 +3,8 @@ from app.scoring.engine import compute_threat_score, classify
 
 def test_classification_bands():
     assert classify(10) == "LOW"
-    assert classify(35) == "MODERATE"
-    assert classify(55) == "SUSPICIOUS"
+    assert classify(35) == "LOW"
+    assert classify(55) == "MEDIUM"
     assert classify(75) == "HIGH"
     assert classify(90) == "CRITICAL"
 
@@ -55,3 +55,13 @@ def test_is_event_recent():
     assert is_event_recent(now - timedelta(minutes=5), now=now) is True
     assert is_event_recent(now - timedelta(hours=3), now=now) is False
     assert is_event_recent(None, now=now) is False
+
+
+def test_experimental_flow_has_no_priority_effect():
+    for rules in ([],[{"rule_name":"medium","severity":"MEDIUM"}],[{"rule_name":"high","severity":"HIGH"}]):
+        reference=compute_threat_score(None,rules,100,0,100,100)
+        measured=compute_threat_score(None,rules,100,100,100,100)
+        assert measured["classification"]==reference["classification"]
+        assert measured["threat_score"]==reference["threat_score"]
+        assert any(r["points"]==0 and "Experimental" in r["label"] for r in measured["reasons"])
+    assert compute_threat_score(None,[],0,100,0,0)["threat_score"]==0

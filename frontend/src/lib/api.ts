@@ -1,5 +1,10 @@
-﻿const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 const WS_BASE = import.meta.env.VITE_WS_BASE_URL || 'ws://localhost:8000';
+
+export interface Rule {
+  rule_id: string; rule_name: string; enabled: boolean; severity: string;
+  attack_tactic: string; attack_technique_id: string; threshold: number | null; window_seconds: number | null;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -102,23 +107,44 @@ export const api = {
 
   mfaSetup: () => request<{ secret: string; provisioning_uri: string }>('/api/auth/mfa/setup', { method: 'POST' }),
   mfaEnable: (code: string) => request<{ mfa_enabled: boolean }>('/api/auth/mfa/enable', { method: 'POST', body: JSON.stringify({ code }) }),
-  mfaDisable: () => request<{ mfa_enabled: boolean }>('/api/auth/mfa/disable', { method: 'POST' }),
+  mfaDisable: (password: string) =>
+    request<{ mfa_enabled: boolean }>('/api/auth/mfa/disable', { method: 'POST', body: JSON.stringify({ password }) }),
 
   me: () =>
-    request<{ id: string; username: string; email: string; role: string; is_active: boolean; mfa_enabled: boolean }>('/api/auth/me'),
+    request<{ id: string; username: string; email: string; role: string; is_active: boolean; is_approved: boolean; mfa_enabled: boolean }>('/api/auth/me'),
 
   listUsers: () => request<import('./types').AdminUser[]>('/api/auth/users'),
   registerUser: (payload: { username: string; email: string; password: string; role: string }) =>
     request<import('./types').AdminUser>('/api/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
+  approveUser: (id: string) =>
+    request<import('./types').AdminUser>(`/api/auth/users/${id}/approve`, { method: 'POST' }),
 
   dashboardSummary: () => request<import('./types').DashboardSummary>('/api/dashboard/summary'),
   events: (limit = 50, minScore?: number) => request<{ total: number; items: import('./types').EventRow[] }>(
     `/api/events?limit=${limit}${minScore != null ? `&min_score=${minScore}` : ''}`
   ),
+  rules: () => request<Rule[]>('/api/rules'),
+  saveRule: (rule: Rule) => request('/api/rules/' + rule.rule_id, {method: 'PATCH', body: JSON.stringify(rule)}),
+  flows: () => request<{status: string; experimental: boolean; threshold: number | null; drift: {state: string; psi?: number; samples?: number}; flows: {host: string; score: number | null; time: string; flagged: boolean | null}[]}>('/api/analytics/flows'),
+  searchLeads: (params: URLSearchParams) => request<import('./types').LeadSummary[]>('/api/leads?' + params),
   leads: (status?: string) => request<import('./types').LeadSummary[]>(`/api/leads${status ? `?status=${status}` : ''}`),
   lead: (id: string) => request<import('./types').LeadDetail>(`/api/leads/${id}`),
-  updateLeadStatus: (id: string, status: string) => request(`/api/leads/${id}/status?new_status=${status}`, { method: 'PATCH' }),
-  assignLead: (id: string, analyst?: string) => request(`/api/leads/${id}/assign${analyst ? `?analyst=${encodeURIComponent(analyst)}` : ''}`, { method: 'PATCH' }),
+  downloadReport: async (id: string) => {
+    const response = await fetch(API_BASE + '/api/leads/' + id + '/report', {
+      headers: { Authorization: 'Bearer ' + getToken() },
+    });
+    if (!response.ok) throw new Error('Report download failed');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await response.blob());
+    link.download = 'incident-' + id + '.pdf';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  },
+  updateLeadStatus: (id: string, status: string, disposition?: string) => request(`/api/leads/${id}/status?new_status=${status}${disposition ? "&disposition=" + disposition : ""}`, { method: 'PATCH' }),
+  // undefined -> omit the query param entirely (backend defaults to "assign to me").
+  // '' explicitly -> send `?analyst=` so the backend can distinguish "clear it" from "not specified".
+  assignLead: (id: string, analyst?: string) =>
+    request(`/api/leads/${id}/assign${analyst !== undefined ? `?analyst=${encodeURIComponent(analyst)}` : ''}`, { method: 'PATCH' }),
   addLeadNote: (id: string, note: string) => request(`/api/leads/${id}/notes?note=${encodeURIComponent(note)}`, { method: 'POST' }),
 
   entities: (type?: string) => request<import('./types').EntitySummary[]>(`/api/entities${type ? `?entity_type=${type}` : ''}`),
@@ -133,6 +159,10 @@ export const api = {
   attackStories: () => request('/api/attack-stories'),
   threatIntel: () => request('/api/threat-intelligence'),
   pipelineHealth: () => request<import('./types').PipelineHealth>('/api/pipeline/health'),
+  toggleCollector: (collectorId: string, enabled: boolean) =>
+    request<{ id: string; enabled: boolean }>(`/api/collectors/${encodeURIComponent(collectorId)}/toggle`, {
+      method: 'POST', body: JSON.stringify({ enabled }),
+    }),
   anomalyScore: (hostId: string) => request(`/api/analytics/anomalies?host_id=${encodeURIComponent(hostId)}`),
 
   huntTemplates: () => request<{ templates: any[] }>('/api/hunts'),
@@ -153,8 +183,33 @@ export const api = {
 
 };
 
-export function openLiveSocket(channel: 'events' | 'detections' | 'leads' | 'system-health'): WebSocket {
-  const token = getToken();
-  const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-  return new WebSocket(`${WS_BASE}/ws/${channel}${qs}`);
+export function openLiveSocket(channel: 'events' | 'detections' | 'leads' | 'system-health') {
+  let ws: WebSocket | undefined;
+  let stopped = false;
+  let retry: number | undefined;
+  let delay = 500;
+  const live: { onmessage?: () => void; close: () => void } = {
+    close() {
+      stopped = true;
+      window.clearTimeout(retry);
+      ws?.close();
+    },
+  };
+  function connect() {
+    const token = getToken();
+    if (stopped || !token) return;
+    ws = new WebSocket(WS_BASE + '/ws/' + channel, ['thap', token]);
+    ws.onopen = () => {
+      delay = 500;
+      live.onmessage?.();
+    };
+    ws.onmessage = () => live.onmessage?.();
+    ws.onclose = () => {
+      if (stopped) return;
+      retry = window.setTimeout(connect, delay);
+      delay = Math.min(delay * 2, 8000);
+    };
+  }
+  connect();
+  return live;
 }

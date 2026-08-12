@@ -1,4 +1,15 @@
-﻿name: thap
+name: thap
+
+# Caddy gets a static IP in this network so the backend can safely trust
+# X-Forwarded-For only from that one specific address (see the backend
+# service's command below) -- rather than trusting it from any peer, which
+# would let someone bypassing Caddy and hitting the backend's own exposed
+# port directly spoof their source IP and defeat rate limiting.
+networks:
+  thap_net:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
 
 services:
   postgres:
@@ -10,7 +21,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-thap}
       POSTGRES_DB: ${POSTGRES_DB:-thap}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
+    networks:
+      - thap_net
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -24,7 +37,9 @@ services:
     container_name: thap-redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
+    networks:
+      - thap_net
     volumes:
       - redis_data:/data
     command: ["redis-server", "--appendonly", "yes"]
@@ -45,12 +60,16 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    networks:
+      - thap_net
     environment:
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-thap}:${POSTGRES_PASSWORD:-thap}@postgres:5432/${POSTGRES_DB:-thap}
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set in .env}
       PSEUDONYMIZATION_HMAC_KEY: ${PSEUDONYMIZATION_HMAC_KEY:?PSEUDONYMIZATION_HMAC_KEY must be set in .env}
       SANITIZATION_MODE: ${SANITIZATION_MODE:-BALANCED}
+      ENV: ${ENV:-development}
+      COLLECTOR_ORGANIZATION_ID: ${COLLECTOR_ORGANIZATION_ID:-}
       DATA_MODE: ${DATA_MODE:-LIVE}
       COLLECTOR_INGEST_KEY: ${COLLECTOR_INGEST_KEY:-}
       COLLECTOR_STALE_THRESHOLD_SECONDS: ${COLLECTOR_STALE_THRESHOLD_SECONDS:-120}
@@ -64,13 +83,23 @@ services:
       AI_COPILOT_MODEL: ${AI_COPILOT_MODEL:-claude-sonnet-4-6}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.0-flash}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:5173}
       VIRUSTOTAL_API_KEY: ${VIRUSTOTAL_API_KEY:-}
       OTX_API_KEY: ${OTX_API_KEY:-}
       MISP_URL: ${MISP_URL:-}
       MISP_API_KEY: ${MISP_API_KEY:-}
+    # Exposed directly so the default `docker compose up --build` workflow
+    # (no Caddy) works out of the box, as documented in the README. When
+    # Caddy IS also run, requests proxied through it carry X-Forwarded-For;
+    # uvicorn only trusts that header from Caddy's own fixed IP (see the
+    # caddy service's networks.thap_net.ipv4_address below and
+    # --forwarded-allow-ips in the Dockerfile) -- so someone bypassing Caddy
+    # and hitting this port directly cannot spoof their source IP to defeat
+    # rate limiting; their own real connection IP is used instead.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
       interval: 10s
@@ -81,7 +110,8 @@ services:
   worker:
     build:
       context: ./backend
-      dockerfile: Dockerfile.worker
+      dockerfile: Dockerfile
+      target: worker
     container_name: thap-worker
     restart: unless-stopped
     depends_on:
@@ -91,12 +121,16 @@ services:
         condition: service_healthy
       backend:
         condition: service_healthy
+    networks:
+      - thap_net
     environment:
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-thap}:${POSTGRES_PASSWORD:-thap}@postgres:5432/${POSTGRES_DB:-thap}
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set in .env}
       PSEUDONYMIZATION_HMAC_KEY: ${PSEUDONYMIZATION_HMAC_KEY:?PSEUDONYMIZATION_HMAC_KEY must be set in .env}
       SANITIZATION_MODE: ${SANITIZATION_MODE:-BALANCED}
+      ENV: ${ENV:-development}
+      COLLECTOR_ORGANIZATION_ID: ${COLLECTOR_ORGANIZATION_ID:-}
       DATA_MODE: ${DATA_MODE:-LIVE}
       COLLECTOR_INGEST_KEY: ${COLLECTOR_INGEST_KEY:-}
       COLLECTOR_STALE_THRESHOLD_SECONDS: ${COLLECTOR_STALE_THRESHOLD_SECONDS:-120}
@@ -110,6 +144,8 @@ services:
       AI_COPILOT_MODEL: ${AI_COPILOT_MODEL:-claude-sonnet-4-6}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.0-flash}
       VIRUSTOTAL_API_KEY: ${VIRUSTOTAL_API_KEY:-}
       OTX_API_KEY: ${OTX_API_KEY:-}
       MISP_URL: ${MISP_URL:-}
@@ -127,8 +163,10 @@ services:
     restart: unless-stopped
     depends_on:
       - backend
+    networks:
+      - thap_net
     ports:
-      - "5173:80"
+      - "127.0.0.1:5173:80"
 
   # Optional: OpenSearch for advanced search analytics (Section 7).
   # Only starts if you run: docker compose --profile search up
@@ -142,7 +180,9 @@ services:
       DISABLE_SECURITY_PLUGIN: "true"
       OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
+    networks:
+      - thap_net
     volumes:
       - opensearch_data:/usr/share/opensearch/data
 
@@ -152,8 +192,15 @@ services:
     container_name: thap-caddy
     restart: unless-stopped
     ports:
-      - "443:443"
-      - "8443:80"
+      - "127.0.0.1:443:443"
+      - "127.0.0.1:8443:80"
+    networks:
+      thap_net:
+        # Fixed IP so the backend can trust X-Forwarded-For specifically from
+        # Caddy (see --forwarded-allow-ips in backend/Dockerfile) without
+        # trusting it from anyone else who can reach the backend's directly
+        # exposed port.
+        ipv4_address: 172.28.0.10
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile
       - caddy_data:/data

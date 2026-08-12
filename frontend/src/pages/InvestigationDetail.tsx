@@ -5,13 +5,14 @@ import { api } from '../lib/api';
 import type { LeadDetail } from '../lib/types';
 import { ClassificationBadge, ThreatScoreDial } from '../components/ThreatScore';
 
-const STATUS_FLOW = ['NEW', 'TRIAGED', 'INVESTIGATING', 'ESCALATED', 'CLOSED'];
+const STATUS_FLOW = ['NEW', 'ACKNOWLEDGED', 'INVESTIGATING', 'ESCALATED', 'CLOSED'];
 
 export function InvestigationDetail() {
   const { id } = useParams<{ id: string }>();
   const [lead, setLead] = useState<LeadDetail | null>(null);
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [verdict, setVerdict] = useState('');
   const [replay, setReplay] = useState<any>(null);
   const [replayStep, setReplayStep] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -63,7 +64,7 @@ export function InvestigationDetail() {
 
   async function changeStatus(status: string) {
     if (!id) return;
-    await api.updateLeadStatus(id, status);
+    await api.updateLeadStatus(id, status, status === 'CLOSED' ? verdict : undefined);
     load();
   }
 
@@ -89,12 +90,14 @@ export function InvestigationDetail() {
         <ArrowLeft size={14} /> back to investigations
       </Link>
 
-      <div className="flex items-start justify-between rounded-lg border border-hairline bg-panel p-5">
+      <div className="flex flex-wrap gap-3 break-all items-start justify-between rounded-lg border border-hairline bg-panel p-5">
         <div className="space-y-2">
           <div className="flex items-center gap-2">
             <ClassificationBadge classification={lead.priority} />
             <span className="text-xs font-mono text-muted">{lead.id}</span>
           </div>
+          <button className="rounded bg-signal px-3 py-2 text-sm font-semibold text-black"
+            onClick={() => api.downloadReport(lead.id).catch(e => setError(e.message))}>Download PDF report</button>
           <h1 className="text-xl font-semibold text-ink">{lead.title}</h1>
           <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted">
             <span>Hosts: <span className="font-mono text-ink">{lead.affected_hosts.join(', ') || '—'}</span></span>
@@ -102,9 +105,9 @@ export function InvestigationDetail() {
             <span>Evidence: <span className="font-mono text-ink">{lead.evidence_count} events</span></span>
           </div>
           <div className="flex flex-wrap gap-1.5 pt-1">
-            {lead.attack_techniques.map((t) => (
-              <span key={t} className="rounded bg-panel-raised px-2 py-0.5 font-mono text-[11px] text-muted ring-1 ring-hairline">
-                {t}
+            {lead.mappings.map((t) => (
+              <span key={t.id} className="rounded bg-panel-raised px-2 py-0.5 font-mono text-[11px] text-muted ring-1 ring-hairline">
+                {t.tactic} / {t.id} {t.name}
               </span>
             ))}
           </div>
@@ -112,8 +115,8 @@ export function InvestigationDetail() {
         <ThreatScoreDial score={lead.threat_score} />
       </div>
 
-      <div className="grid grid-cols-3 gap-6">
-        <div className="col-span-2 space-y-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="min-w-0 lg:col-span-2 space-y-6">
           {lead.attack_story && (
             <div className="rounded-lg border border-hairline bg-panel p-5">
               <div className="mb-3 flex items-center justify-between">
@@ -156,6 +159,14 @@ export function InvestigationDetail() {
             </div>
           )}
 
+          {replay?.steps?.length > 0 && <section className="rounded-lg border border-hairline bg-panel p-4">
+            <h2 className="mb-2 text-sm font-medium">Evidence and process lineage</h2>
+            {replay.steps.map((e: any) => <details key={e.event_id} className="border-t border-hairline py-2 text-xs break-all">
+              <summary className="cursor-pointer">{new Date(e.time).toLocaleString()} · {e.description} · {e.origin?.record || e.event_id}</summary>
+              {e.process && <p className="py-2 text-signal">{e.parent || 'Unknown parent'} ({e.parent_pid ?? '?'}) → {e.process} ({e.pid ?? '?'})</p>}
+              <pre className="whitespace-pre-wrap">{JSON.stringify({ channel: e.origin?.channel, evidence: e.evidence, reasons: e.reasons, baseline: e.origin?.baseline }, null, 2)}</pre>
+            </details>)}
+          </section>}
           {replay && replay.total_steps > 0 && (
             <div className="rounded-lg border border-hairline bg-panel p-5">
               <h2 className="mb-3 text-sm font-medium text-ink">Investigation Replay</h2>
@@ -204,7 +215,7 @@ export function InvestigationDetail() {
                     {replay.steps[replayStep].description} on <span className="text-signal">{replay.steps[replayStep].host}</span>
                   </div>
                   {replay.steps[replayStep].detection_rule && (
-                    <div className="mt-1 text-threat-suspicious">detection: {replay.steps[replayStep].detection_rule}</div>
+                    <div className="mt-1 text-threat-medium">detection: {replay.steps[replayStep].detection_rule}</div>
                   )}
                 </div>
               )}
@@ -217,7 +228,9 @@ export function InvestigationDetail() {
               {lead.threat_score_explanation.map((r, i) => (
                 <div key={i} className="flex items-center justify-between text-sm">
                   <span className="text-muted">{r.label}</span>
-                  <span className="font-mono text-signal">+{r.points}</span>
+                  <span className={`font-mono ${r.points < 0 ? 'text-threat-low' : 'text-signal'}`}>
+                    {r.points >= 0 ? '+' : ''}{r.points}
+                  </span>
                 </div>
               ))}
               {lead.threat_score_explanation.length === 0 && (
@@ -262,9 +275,14 @@ export function InvestigationDetail() {
           <div className="rounded-lg border border-hairline bg-panel p-5">
             <h2 className="mb-3 text-sm font-medium text-ink">Status</h2>
             <div className="space-y-1.5">
+              {lead.disposition && <p className="text-sm">{lead.disposition.replace('_',' ')}</p>}
+              <select className="w-full rounded bg-panel-raised p-2 text-xs" aria-label="Closure verdict" value={verdict} onChange={e => setVerdict(e.target.value)}>
+                <option value="">Select verdict to close</option><option value="TRUE_POSITIVE">True positive</option><option value="FALSE_POSITIVE">False positive</option>
+              </select>
               {STATUS_FLOW.map((s) => (
                 <button
                   key={s}
+                  disabled={s === 'CLOSED' && !verdict}
                   onClick={() => changeStatus(s)}
                   className={`w-full rounded px-3 py-2 text-left text-xs font-mono tracking-wide ${
                     lead.status === s
@@ -287,12 +305,21 @@ export function InvestigationDetail() {
                 'Unassigned'
               )}
             </p>
-            <button
-              onClick={() => changeAssignment()}
-              className="w-full rounded bg-panel-raised px-3 py-2 text-left text-xs font-mono tracking-wide text-muted hover:text-ink"
-            >
-              Assign to me
-            </button>
+            {lead.assigned_analyst ? (
+              <button
+                onClick={() => changeAssignment('')}
+                className="w-full rounded bg-panel-raised px-3 py-2 text-left text-xs font-mono tracking-wide text-muted hover:text-ink"
+              >
+                Unassign
+              </button>
+            ) : (
+              <button
+                onClick={() => changeAssignment()}
+                className="w-full rounded bg-panel-raised px-3 py-2 text-left text-xs font-mono tracking-wide text-muted hover:text-ink"
+              >
+                Assign to me
+              </button>
+            )}
           </div>
 
           <div className="rounded-lg border border-hairline bg-panel p-5">

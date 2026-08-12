@@ -11,8 +11,9 @@ suggests investigation steps. Hard rules enforced here:
      traffic, terminate processes, or change firewall rules — there is no
      code path from this module to any of those actions.
   4. Provider selection: Anthropic is used if ANTHROPIC_API_KEY is set; otherwise
-     OpenAI is used if OPENAI_API_KEY is set; otherwise this reports
-     NOT_CONFIGURED honestly — it never fabricates a response.
+     OpenAI is used if OPENAI_API_KEY is set; otherwise Gemini is used if
+     GEMINI_API_KEY is set; otherwise this reports NOT_CONFIGURED honestly —
+     it never fabricates a response.
 """
 import re
 
@@ -67,6 +68,8 @@ def _active_provider() -> str | None:
         return "anthropic"
     if settings.OPENAI_API_KEY:
         return "openai"
+    if settings.GEMINI_API_KEY:
+        return "gemini"
     return None
 
 
@@ -104,13 +107,34 @@ def _call_openai(user_content: str, max_tokens: int) -> dict:
         return {"status": AICopilotStatus.ERROR, "text": None, "reason": str(e), "provider": "openai"}
 
 
+def _call_gemini(user_content: str, max_tokens: int) -> dict:
+    import google.generativeai as genai
+    genai.configure(api_key=settings.GEMINI_API_KEY)
+    try:
+        model = genai.GenerativeModel(settings.GEMINI_MODEL, system_instruction=SYSTEM_PROMPT)
+        response = model.generate_content(
+            user_content,
+            generation_config=genai.types.GenerationConfig(max_output_tokens=max_tokens),
+        )
+        text = response.text
+        return {"status": AICopilotStatus.OK, "text": text, "reason": None, "provider": "gemini"}
+    except Exception as e:
+        return {"status": AICopilotStatus.ERROR, "text": None, "reason": str(e), "provider": "gemini"}
+
+
 def _call_model(user_content: str, max_tokens: int = 500) -> dict:
     provider = _active_provider()
     if provider is None:
-        return {"status": AICopilotStatus.NOT_CONFIGURED, "text": None, "reason": "No AI provider configured (set ANTHROPIC_API_KEY or OPENAI_API_KEY)", "provider": None}
+        return {
+            "status": AICopilotStatus.NOT_CONFIGURED, "text": None,
+            "reason": "No AI provider configured (set ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY)",
+            "provider": None,
+        }
     if provider == "anthropic":
         return _call_anthropic(user_content, max_tokens)
-    return _call_openai(user_content, max_tokens)
+    if provider == "openai":
+        return _call_openai(user_content, max_tokens)
+    return _call_gemini(user_content, max_tokens)
 
 
 def summarize_lead(lead: dict) -> dict:

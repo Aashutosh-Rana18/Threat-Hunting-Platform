@@ -1,4 +1,4 @@
-﻿import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ShieldCheck, ShieldOff, Copy, UserPlus } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
@@ -12,6 +12,9 @@ export function Settings() {
   const [code, setCode] = useState('');
   const [mfaError, setMfaError] = useState<string | null>(null);
   const [mfaBusy, setMfaBusy] = useState(false);
+  const [showDisableConfirm, setShowDisableConfirm] = useState(false);
+  const [disablePassword, setDisablePassword] = useState('');
+  const [disableError, setDisableError] = useState<string | null>(null);
 
   const isAdmin = user?.role === 'ADMIN';
   const [users, setUsers] = useState<AdminUser[] | null>(null);
@@ -22,10 +25,23 @@ export function Settings() {
   const [newRole, setNewRole] = useState('VIEWER');
   const [createBusy, setCreateBusy] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [approveBusyId, setApproveBusyId] = useState<string | null>(null);
 
   function refreshUsers() {
     if (!isAdmin) return;
     api.listUsers().then(setUsers).catch((e) => setUsersError(e instanceof Error ? e.message : 'Failed to load users'));
+  }
+
+  async function approveUser(id: string) {
+    setApproveBusyId(id);
+    try {
+      await api.approveUser(id);
+      refreshUsers();
+    } catch (e) {
+      setUsersError(e instanceof Error ? e.message : 'Failed to approve user');
+    } finally {
+      setApproveBusyId(null);
+    }
   }
 
   async function createUser(e: FormEvent) {
@@ -80,9 +96,14 @@ export function Settings() {
 
   async function disableMfa() {
     setMfaBusy(true);
+    setDisableError(null);
     try {
-      await api.mfaDisable();
+      await api.mfaDisable(disablePassword);
+      setShowDisableConfirm(false);
+      setDisablePassword('');
       refreshMe();
+    } catch (e) {
+      setDisableError(e instanceof Error ? e.message : 'Incorrect password');
     } finally {
       setMfaBusy(false);
     }
@@ -123,13 +144,41 @@ export function Settings() {
             <p className="text-sm text-muted">
               Your account is protected with an authenticator-app TOTP code on every login.
             </p>
-            <button
-              onClick={disableMfa}
-              disabled={mfaBusy}
-              className="rounded border border-threat-critical/30 bg-threat-critical/10 px-3 py-1.5 text-xs font-mono text-threat-critical hover:bg-threat-critical/20 disabled:opacity-50"
-            >
-              {mfaBusy ? 'Disabling…' : 'Disable MFA'}
-            </button>
+            {!showDisableConfirm ? (
+              <button
+                onClick={() => setShowDisableConfirm(true)}
+                className="rounded border border-threat-critical/30 bg-threat-critical/10 px-3 py-1.5 text-xs font-mono text-threat-critical hover:bg-threat-critical/20"
+              >
+                Disable MFA
+              </button>
+            ) : (
+              <div className="space-y-2 rounded border border-threat-critical/30 bg-threat-critical/5 p-3">
+                <p className="text-xs text-muted">Confirm your password to disable MFA.</p>
+                <input
+                  type="password"
+                  value={disablePassword}
+                  onChange={(e) => setDisablePassword(e.target.value)}
+                  placeholder="Current password"
+                  className="w-full rounded border border-hairline bg-panel-raised px-2 py-1 text-xs text-ink outline-none"
+                />
+                {disableError && <p className="text-xs text-threat-critical">{disableError}</p>}
+                <div className="flex gap-2">
+                  <button
+                    onClick={disableMfa}
+                    disabled={mfaBusy || !disablePassword}
+                    className="rounded border border-threat-critical/30 bg-threat-critical/10 px-3 py-1.5 text-xs font-mono text-threat-critical hover:bg-threat-critical/20 disabled:opacity-50"
+                  >
+                    {mfaBusy ? 'Disabling…' : 'Confirm Disable'}
+                  </button>
+                  <button
+                    onClick={() => { setShowDisableConfirm(false); setDisablePassword(''); setDisableError(null); }}
+                    className="rounded border border-hairline px-3 py-1.5 text-xs text-muted hover:bg-panel-raised"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         ) : !setupData ? (
           <div className="space-y-3">
@@ -202,6 +251,7 @@ export function Settings() {
                   <th className="px-3 py-2 font-mono font-normal">Email</th>
                   <th className="px-3 py-2 font-mono font-normal">Role</th>
                   <th className="px-3 py-2 font-mono font-normal">MFA</th>
+                  <th className="px-3 py-2 font-mono font-normal">Status</th>
                 </tr>
               </thead>
               <tbody>
@@ -211,9 +261,26 @@ export function Settings() {
                     <td className="px-3 py-2 text-muted">{u.email}</td>
                     <td className="px-3 py-2 font-mono text-signal">{u.role}</td>
                     <td className="px-3 py-2 text-muted">{u.mfa_enabled ? 'ON' : 'OFF'}</td>
+                    <td className="px-3 py-2">
+                      {u.is_approved ? (
+                        <span className="text-muted">Active</span>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <span className="rounded bg-threat-high/15 px-1.5 py-0.5 font-mono text-threat-high">PENDING</span>
+                          <button
+                            type="button"
+                            disabled={approveBusyId === u.id}
+                            onClick={() => approveUser(u.id)}
+                            className="rounded border border-hairline px-2 py-0.5 text-ink hover:bg-panel-raised disabled:opacity-50"
+                          >
+                            {approveBusyId === u.id ? 'Approving…' : 'Approve'}
+                          </button>
+                        </div>
+                      )}
+                    </td>
                   </tr>
                 )) : (
-                  <tr><td className="px-3 py-2 text-muted" colSpan={4}>{users === null ? 'Loading…' : 'No users yet.'}</td></tr>
+                  <tr><td className="px-3 py-2 text-muted" colSpan={5}>{users === null ? 'Loading…' : 'No users yet.'}</td></tr>
                 )}
               </tbody>
             </table>

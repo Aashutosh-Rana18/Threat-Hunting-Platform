@@ -106,7 +106,7 @@ export function Signup() {
               <KeyRound size={20} className="text-signal" />
               <p className="text-sm text-ink">Enter the 6-digit code sent to {email}</p>
               {emailStatus === 'DEV_LOGGED' && (
-                <p className="rounded bg-panel-raised px-2 py-1 text-[11px] text-threat-moderate">
+                <p className="rounded bg-panel-raised px-2 py-1 text-[11px] text-threat-medium">
                   Dev mode: no SMTP configured — check <code className="font-mono">docker compose logs backend</code> for the code.
                 </p>
               )}

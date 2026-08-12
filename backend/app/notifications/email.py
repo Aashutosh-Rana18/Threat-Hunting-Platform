@@ -133,8 +133,10 @@ def send_otp_email(to_email: str, code: str, purpose: str) -> dict:
     subject = SUBJECTS.get(purpose, "Your SentinelHunt AI verification code")
 
     if not settings.SMTP_HOST:
-        logger.warning("SMTP_HOST not configured -- OTP for %s NOT emailed. DEV CODE: %s (purpose=%s)", to_email, code, purpose)
-        return {"status": "DEV_LOGGED", "detail": "SMTP not configured; code was logged to the backend console instead"}
+        if settings.ENV.lower() == "production":
+            return {"status": "ERROR", "detail": "SMTP not configured"}
+        logger.warning("SMTP unavailable, no verification message sent")
+        return {"status": "ERROR", "detail": "Configure an SMTP sink for development"}
 
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
@@ -150,8 +152,36 @@ def send_otp_email(to_email: str, code: str, purpose: str) -> dict:
             if settings.SMTP_USER:
                 server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
             server.sendmail(msg["From"], [to_email], msg.as_string())
-        logger.info("OTP email sent to %s (purpose=%s)", to_email, purpose)
+        logger.info("OTP email sent (purpose=%s)", purpose)
         return {"status": "SENT"}
     except Exception as e:
-        logger.error("Failed to send OTP email to %s: %s", to_email, e)
-        return {"status": "ERROR", "detail": str(e)}
+        logger.error("OTP delivery failed (%s)", type(e).__name__)
+        return {"status": "ERROR", "detail": "Delivery failed"}
+
+def notify_alert(db, lead):
+    """Send only on creation or a priority increase, after the evidence commit."""
+    from email.message import EmailMessage
+    from app.models.user import Role, User
+    if not settings.SMTP_HOST or lead.priority not in {"HIGH", "CRITICAL"}:
+        return
+    recipients = db.query(User.email).filter_by(organization_id=lead.organization_id, role=Role.ADMIN,
+                                               is_active=True, is_approved=True).all()
+    success = bool(recipients)
+    for (address,) in recipients:
+        message = EmailMessage()
+        stale = getattr(lead, "stale", False)
+        message["Subject"] = f"[THAP] Collector offline {lead.id}" if stale else f"[THAP {lead.priority}] Investigation {lead.id}"
+        message["From"] = settings.SMTP_FROM or settings.SMTP_USER
+        message["To"] = address
+        message.set_content(lead.title if stale else f"{lead.title}\nScore {lead.threat_score:g}/100\nReview investigation {lead.id} in the dashboard.")
+        try:
+            with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=5) as smtp:
+                if settings.SMTP_USE_TLS:
+                    smtp.starttls()
+                if settings.SMTP_USER:
+                    smtp.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+                smtp.send_message(message)
+        except (OSError, smtplib.SMTPException):
+            success = False
+            logger.error("SMTP notification failed for lead %s", lead.id)
+    return success

@@ -5,7 +5,7 @@ from app.detection.gap_analyzer import analyze_gaps
 from app.detection.rule_engine import seed_default_rules
 from app.models.event import Event
 from app.models.security import BaselineSnapshot
-from app.analytics.baseline_drift import check_drift, snapshot_baseline
+from app.analytics.baseline_drift import check_drift
 
 
 def _make_event(**overrides) -> Event:

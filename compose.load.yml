@@ -1,0 +1,23 @@
+# Always apply last, with a fresh thap-test-* project. No published ports.
+networks:
+  thap_net:
+    internal: true
+    ipam: !reset {}
+services:
+  postgres:
+    container_name: !reset null
+    ports: !reset []
+  redis:
+    container_name: !reset null
+    ports: !reset []
+  backend:
+    image: sentinelhunt-demo-backend
+    container_name: !reset null
+    ports: !reset []
+    environment:
+      SMTP_HOST: ""
+  worker:
+    image: sentinelhunt-demo-worker
+    container_name: !reset null
+    environment:
+      SMTP_HOST: ""

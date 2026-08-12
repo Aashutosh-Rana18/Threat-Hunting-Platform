@@ -1,4 +1,4 @@
-﻿import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { ShieldAlert, KeyRound } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';

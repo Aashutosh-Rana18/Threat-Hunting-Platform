@@ -5,6 +5,7 @@ Pipeline: Raw Data -> Sensitive Data Discovery -> Secret Detection ->
           Policy Evaluation -> Redaction/Pseudonymization -> Normalization
 """
 import hashlib
+import ipaddress
 import hmac
 import re
 from datetime import datetime
@@ -16,10 +17,15 @@ settings = get_settings()
 # --- Secret / sensitive-data detectors -------------------------------------------------
 
 SECRET_PATTERNS = {
+    "collector_credential": re.compile(r"\bthap2_[\w-]{20,}"),
+    "jwt": re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]+"),
+    "ingestion_header": re.compile(r"(?i)x-ingest-key\s*[:=]\s*\S+"),
+    "private_key": re.compile(r"-----BEGIN [^\n]*?PRIVATE KEY-----.*?-----END [^\n]*?PRIVATE KEY-----", re.S),
+    "password_kv": re.compile(r"""(?i)\b(?:password|passwd|pwd)\b["']?\s*(?:[:=]\s*|\s+)(?:"[^"]*"|'[^']*'|\S+)"""),
+    "secret_argument": re.compile(r"""(?i)\b(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|private[_-]?key)\b["']?\s*(?:[:=]\s*|\s+)(?:"[^"]*"|'[^']*'|\S+)"""),
     "authorization_header": re.compile(r"(?i)authorization\s*[:=]\s*\S+(?:\s+\S+)?"),
     "bearer_token": re.compile(r"(?i)bearer\s+[a-z0-9\-_.]+"),
     "api_key": re.compile(r"(?i)(api[_-]?key|apikey)\s*[:=]\s*['\"]?[a-z0-9\-_]{8,}"),
-    "password_kv": re.compile(r"(?i)(password|passwd|pwd)\s*[:=]\s*\S+"),
     "aws_key": re.compile(r"AKIA[0-9A-Z]{16}"),
     "private_key_block": re.compile(r"-----BEGIN( RSA| EC| OPENSSH)? PRIVATE KEY-----"),
     "connection_string": re.compile(r"(?i)(mongodb|postgres(?:ql)?|mysql|redis)://[^\s]+:[^\s]+@[^\s]+"),
@@ -74,6 +80,30 @@ def redact_secrets(text: str) -> tuple[str, list[str]]:
     return result, detected
 
 
+def private_address(value):
+    try:
+        address = ipaddress.ip_address(value)
+        return (address.version == 6 and address.is_private and not address.is_loopback) or address.is_link_local
+    except ValueError:
+        return False
+
+
+def clean_text(value):
+    text = redact_secrets(value)[0]
+    text = INTERNAL_IP_PATTERN.sub(lambda match: pseudonymize_ip(match[0]), text)
+    text = EMAIL_PATTERN.sub(lambda match: pseudonymize_user(match[0]), text)
+    return re.sub(r"(?i)([\\/]users[\\/]|/home/)([^/\\\s]+)", lambda m: m[1] + pseudonymize_user(m[2]), text)
+
+
+def clean_extra(value):
+    if isinstance(value, dict):
+        return {k: "[REDACTED]" if re.search(r"password|passwd|token|secret|key|cookie|authorization", k, re.I)
+                else clean_extra(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clean_extra(v) for v in value]
+    return clean_text(value) if isinstance(value, str) else value
+
+
 class SanitizationEngine:
     """
     Applies STRICT / BALANCED / LAB policy to a raw telemetry dict and produces:
@@ -118,7 +148,7 @@ class SanitizationEngine:
                 # checks and IOC/exclusion-list comparisons match reliably
                 # regardless of which interface index the OS happened to report.
                 val = val.split("%", 1)[0]
-            if val and INTERNAL_IP_PATTERN.match(val):
+            if val and (INTERNAL_IP_PATTERN.match(val) or private_address(val)):
                 fields_detected.append(ip_field)
                 sanitized[ip_field] = pseudonymize_ip(val)
                 transformation_type[ip_field] = "PSEUDONYMIZED"
@@ -132,14 +162,12 @@ class SanitizationEngine:
             sanitized["dns_query"] = pseudonymize_domain(raw["dns_query"])
             transformation_type["dns_query"] = "PSEUDONYMIZED"
 
-        # 6. Email addresses anywhere in extra/free text
-        for key, val in list(raw.get("extra", {}).items()):
-            if isinstance(val, str) and EMAIL_PATTERN.search(val):
-                fields_detected.append(f"extra.{key}")
-                sanitized.setdefault("extra", {})[key] = EMAIL_PATTERN.sub(
-                    lambda m: pseudonymize_user(m.group(0)), val
-                )
-                transformation_type[f"extra.{key}"] = "PSEUDONYMIZED"
+        sanitized["extra"] = clean_extra(raw.get("extra", {}))
+        for field in ("command_line", "file_name", "process_name", "parent_name", "event_action", "dns_query", "source_ip", "destination_ip",
+                      "file_sha256", "observed_tactic", "observed_technique_id", "protocol", "source_event_id",
+                      "capture_id", "channel"):
+            if sanitized.get(field):
+                sanitized[field] = clean_text(sanitized[field])
 
         # 7. Timestamp generalization only under STRICT
         if raw.get("original_timestamp") and self.policy == "STRICT":

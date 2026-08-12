@@ -2,8 +2,7 @@ import { scoreToClassification } from '../lib/classification';
 
 const CLASS_STYLES: Record<string, { bg: string; text: string; ring: string }> = {
   LOW: { bg: 'bg-threat-low/15', text: 'text-threat-low', ring: 'ring-threat-low/30' },
-  MODERATE: { bg: 'bg-threat-moderate/15', text: 'text-threat-moderate', ring: 'ring-threat-moderate/30' },
-  SUSPICIOUS: { bg: 'bg-threat-suspicious/15', text: 'text-threat-suspicious', ring: 'ring-threat-suspicious/30' },
+  MEDIUM: { bg: 'bg-threat-medium/15', text: 'text-threat-medium', ring: 'ring-threat-medium/30' },
   HIGH: { bg: 'bg-threat-high/15', text: 'text-threat-high', ring: 'ring-threat-high/30' },
   CRITICAL: { bg: 'bg-threat-critical/15', text: 'text-threat-critical', ring: 'ring-threat-critical/30' },
 };

@@ -37,6 +37,12 @@ class RedisStreamsEventBus(EventBus):
     def __init__(self, redis_url: str | None = None):
         self.client = redis.Redis.from_url(redis_url or settings.REDIS_URL, decode_responses=True)
 
+    def publish_many(self, stream, payloads):
+        with self.client.pipeline(transaction=False) as pipeline:
+            for payload in payloads:
+                pipeline.xadd(stream, {"data": json.dumps(payload, default=str)})
+            return pipeline.execute()
+
     def publish(self, stream: str, payload: dict[str, Any]) -> str:
         return self.client.xadd(stream, {"data": json.dumps(payload, default=str)})
 
@@ -65,17 +71,28 @@ class RedisStreamsEventBus(EventBus):
     def ack(self, stream: str, group: str, message_id: str) -> None:
         self.client.xack(stream, group, message_id)
 
+    def recover(self, stream, group, consumer, cursor):
+        next_cursor, rows, *_ = self.client.xautoclaim(stream, group, consumer, 30000, cursor, count=32)
+        recovered = []
+        for mid, fields in rows:
+            try:
+                payload = json.loads(fields.get("data", "{}"))
+            except ValueError:
+                payload = {}
+            recovered.append((mid, payload if isinstance(payload, dict) else {}))
+        return next_cursor, recovered
+
     def pending_count(self, stream: str, group: str) -> int:
         try:
             info = self.client.xpending(stream, group)
             return info.get("pending", 0) if isinstance(info, dict) else 0
-        except redis.exceptions.ResponseError:
+        except redis.exceptions.RedisError:
             return 0
 
     def stream_length(self, stream: str) -> int:
         try:
             return self.client.xlen(stream)
-        except redis.exceptions.ResponseError:
+        except redis.exceptions.RedisError:
             return 0
 
     def ping(self) -> bool:

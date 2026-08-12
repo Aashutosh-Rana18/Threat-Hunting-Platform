@@ -1,5 +1,5 @@
-export type Classification = 'LOW' | 'MODERATE' | 'SUSPICIOUS' | 'HIGH' | 'CRITICAL';
-export type LeadStatus = 'NEW' | 'TRIAGED' | 'INVESTIGATING' | 'ESCALATED' | 'CLOSED';
+export type Classification = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+export type LeadStatus = 'NEW' | 'ACKNOWLEDGED' | 'INVESTIGATING' | 'ESCALATED' | 'CLOSED';
 export type Role = 'ADMIN' | 'THREAT_HUNTER' | 'SOC_ANALYST' | 'VIEWER';
 
 export interface DashboardSummary {
@@ -39,6 +39,9 @@ export interface EventRow {
   process_command_line: string | null;
   dns_query: string | null;
   file_name: string | null;
+  score_reasons: ScoreReason[] | null;
+  flow_model: string | null;
+  anomaly_score: number | null;
   statistical_score: number;
   behavior_score: number;
   entity_risk: number;
@@ -47,11 +50,13 @@ export interface EventRow {
 }
 
 export interface LeadSummary {
+  mappings: { id: string; tactic: string; name: string }[];
   id: string;
   title: string;
   priority: Classification;
   threat_score: number;
   status: LeadStatus;
+  disposition?: string;
   affected_hosts: string[];
   affected_users: string[];
   attack_techniques: string[];
@@ -98,7 +103,7 @@ export interface PipelineHealth {
   stream_length: number;
   pending_messages: number;
   dead_letter_events: number;
-  collectors: { id: string; status: string; last_event_at: string | null; error: string | null }[];
+  collectors: { id: string; status: string; enabled: boolean; last_event_at: string | null; error: string | null }[];
   data_mode: string;
 }
 
@@ -108,6 +113,7 @@ export interface AdminUser {
   email: string;
   role: string;
   is_active: boolean;
+  is_approved: boolean;
   mfa_enabled: boolean;
   organization_id: string | null;
   organization_name: string | null;

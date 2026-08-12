@@ -52,6 +52,7 @@ class UserOut(BaseModel):
     email: str
     role: str
     is_active: bool
+    is_approved: bool = True
     mfa_enabled: bool = False
     organization_id: str | None = None
     organization_name: str | None = None
@@ -67,7 +68,7 @@ def _user_out(user: User, db: Session) -> UserOut:
         org_name = org.name if org else None
     return UserOut(
         id=user.id, username=user.username, email=user.email, role=user.role.value if hasattr(user.role, "value") else user.role,
-        is_active=user.is_active, mfa_enabled=user.mfa_enabled,
+        is_active=user.is_active, is_approved=user.is_approved, mfa_enabled=user.mfa_enabled,
         organization_id=user.organization_id, organization_name=org_name,
     )
 
@@ -225,19 +226,27 @@ def signup_verify(request: Request, payload: SignupVerifyRequest, db: Session = 
 
     if db.query(User).filter(User.email == email).first():
         raise HTTPException(400, "Email already registered")
+    if db.query(User).filter(User.username == otp_row.payload["username"]).first():
+        raise HTTPException(400, "Username already taken, please sign up again with a different username")
 
     pending = otp_row.payload
     org = _get_or_create_organization(db, pending["organization_name"])
 
-    # First user to ever join a brand-new organization becomes its ADMIN;
-    # everyone who joins an *existing* organization afterward starts as VIEWER
-    # and must be promoted by that organization's admin.
+    # First user to ever join a brand-new organization becomes its ADMIN and is
+    # approved immediately (there's no one else to approve them). Everyone who
+    # signs up claiming an *existing* organization's name afterward starts as
+    # an UNAPPROVED VIEWER -- they can log in, but have no permissions (see
+    # require_permission / get_current_user) until an admin of that
+    # organization explicitly approves them. This prevents anyone who simply
+    # knows or guesses a company's name from self-enrolling into that
+    # company's live dashboard.
     existing_members = db.query(User).filter(User.organization_id == org.id).count()
-    role = Role.ADMIN if existing_members == 0 else Role.VIEWER
+    is_new_org = existing_members == 0
+    role = Role.ADMIN if is_new_org else Role.VIEWER
 
     user = User(
         username=pending["username"], email=pending["email"], hashed_password=pending["hashed_password"],
-        role=role, organization_id=org.id,
+        role=role, organization_id=org.id, is_approved=is_new_org,
     )
     db.add(user)
     otp_row.used = True
@@ -329,6 +338,25 @@ def list_users(
     return [_user_out(u, db) for u in users]
 
 
+@router.post("/users/{user_id}/approve", response_model=UserOut)
+def approve_user(
+    user_id: str,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_permission("manage_users")),
+):
+    """Approve a user who self-enrolled into this organization via signup and
+    is currently pending (see signup_verify). Scoped to the admin's own
+    organization -- an admin can only approve members of their own org."""
+    user = db.query(User).filter(User.id == user_id, User.organization_id == admin.organization_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found in your organization")
+    user.is_approved = True
+    db.commit()
+    db.refresh(user)
+    log_action(db, admin.username, "USER_APPROVED", details={"approved_user": user.username})
+    return _user_out(user, db)
+
+
 @router.post("/register", response_model=UserOut, status_code=201)
 def register_user(
     payload: UserCreateRequest,
@@ -337,6 +365,8 @@ def register_user(
 ):
     if db.query(User).filter(User.username == payload.username).first():
         raise HTTPException(status_code=400, detail="Username already exists")
+    if db.query(User).filter(User.email == payload.email).first():
+        raise HTTPException(status_code=400, detail="Email already registered")
     user = User(
         username=payload.username,
         email=payload.email,
@@ -383,6 +413,8 @@ class MFASetupResponse(BaseModel):
 
 @router.post("/mfa/setup", response_model=MFASetupResponse)
 def mfa_setup(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if current_user.mfa_enabled:
+        raise HTTPException(409, "Disable the existing authenticator with your password before enrolling again")
     secret = pyotp.random_base32()
     current_user.mfa_secret = secret
     current_user.mfa_enabled = False
@@ -408,8 +440,19 @@ def mfa_enable(payload: MFACodeRequest, current_user: User = Depends(get_current
     return {"mfa_enabled": True}
 
 
+class MFADisableRequest(BaseModel):
+    password: str
+
+
 @router.post("/mfa/disable")
-def mfa_disable(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def mfa_disable(payload: MFADisableRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    # Disabling a second factor is security-sensitive: requiring the current
+    # password (not just a valid session token) means a hijacked/stolen
+    # session alone isn't enough to silently strip 2FA off an account to make
+    # a later takeover easier.
+    if not verify_password(payload.password, current_user.hashed_password):
+        log_action(db, current_user.username, "MFA_DISABLE_FAILED", details={"reason": "invalid_password"})
+        raise HTTPException(401, "Incorrect password")
     current_user.mfa_enabled = False
     current_user.mfa_secret = None
     db.commit()

@@ -53,6 +53,7 @@ class Entity(Base):
 
 class EntityRelationship(Base):
     __tablename__ = "entity_relationships"
+    organization_id = Column(String(36), ForeignKey("organizations.id"), index=True)
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     source_entity_id = Column(String(36), ForeignKey("entities.id"), index=True)
@@ -84,10 +85,14 @@ class InvestigationLead(Base):
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     organization_id = Column(String(36), ForeignKey("organizations.id"), nullable=True, index=True)
+    disposition = Column(String(16))
+    incident_id = Column(String(36), index=True)
+    detection_key = Column(String(160), index=True)
+    event_ids = Column(JSON, default=list)
     title = Column(String(256), nullable=False)
     priority = Column(String(16), default="MEDIUM")
     threat_score = Column(Float, default=0.0)
-    status = Column(String(16), default="NEW")  # NEW, TRIAGED, INVESTIGATING, ESCALATED, CLOSED
+    status = Column(String(16), default="NEW")  # NEW, ACKNOWLEDGED, INVESTIGATING, ESCALATED, CLOSED
     affected_hosts = Column(JSON, nullable=True)
     affected_users = Column(JSON, nullable=True)
     related_processes = Column(JSON, nullable=True)
@@ -105,6 +110,7 @@ class InvestigationLead(Base):
 
 class AuditLogEntry(Base):
     __tablename__ = "audit_log"
+    organization_id = Column(String(36), ForeignKey("organizations.id"), index=True)
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     actor = Column(String(64), nullable=True)
@@ -116,6 +122,7 @@ class AuditLogEntry(Base):
 
 class SanitizationAudit(Base):
     __tablename__ = "sanitization_audit"
+    organization_id = Column(String(36), ForeignKey("organizations.id"), index=True)
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     event_id = Column(String(36), nullable=False, index=True)
@@ -128,9 +135,11 @@ class SanitizationAudit(Base):
 
 class CollectorStatus(Base):
     __tablename__ = "collector_status"
+    organization_id = Column(String(36), ForeignKey("organizations.id"), primary_key=True)
 
     id = Column(String(64), primary_key=True)  # e.g. sysmon, zeek, suricata
     status = Column(String(16), default="DISCONNECTED")  # CONNECTED, DEGRADED, DISCONNECTED, ERROR, NOT_CONFIGURED
+    enabled = Column(Boolean, default=True, nullable=False)  # remote on/off switch, controlled from the dashboard
     last_event_at = Column(DateTime(timezone=True), nullable=True)
     last_heartbeat_at = Column(DateTime(timezone=True), nullable=True)
     error_message = Column(Text, nullable=True)
@@ -141,6 +150,7 @@ class HuntMemory(Base):
     __tablename__ = "hunt_memory"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id = Column(String(36), ForeignKey("organizations.id"), nullable=True, index=True)
     pattern_signature = Column(String(256), nullable=False, index=True)  # e.g. "RULE-PS-001:HOST"
     entity_type = Column(String(16), nullable=True)
     entity_key = Column(String(256), nullable=True, index=True)
@@ -157,6 +167,7 @@ class BaselineSnapshot(Base):
     __tablename__ = "baseline_snapshots"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id = Column(String(36), ForeignKey("organizations.id"), nullable=True, index=True)
     entity_type = Column(String(16), nullable=False, index=True)
     entity_key = Column(String(256), nullable=False, index=True)
     metric_name = Column(String(64), nullable=False)  # e.g. unique_destinations, event_count
@@ -178,3 +189,59 @@ class EmailOTP(Base):
     attempts = Column(Integer, default=0)
     used = Column(Boolean, default=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class RuleOverride(Base):
+    __tablename__ = "rule_overrides"
+    organization_id = Column(String(36), ForeignKey("organizations.id"), primary_key=True)
+    rule_id = Column(String(64), ForeignKey("detection_rules.id"), primary_key=True)
+    enabled = Column(Boolean, nullable=False)
+    severity = Column(String(16), nullable=False)
+    threshold = Column(Integer)
+    window_seconds = Column(Integer)
+
+
+class CollectorCredential(Base):
+    __tablename__ = "collector_credentials"
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id = Column(String(36), ForeignKey("organizations.id"), nullable=False, index=True)
+    source = Column(String(64), nullable=False)
+    name = Column(String(80), nullable=False)
+    digest = Column(String(64), nullable=False, unique=True)
+    revoked = Column(Boolean, default=False, nullable=False)
+    heartbeat = Column(DateTime(timezone=True))
+    stale = Column(Boolean, default=False, nullable=False)
+
+
+class Notification(Base):
+    __tablename__ = "notification_outbox"
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id = Column(String(36), ForeignKey("organizations.id"), nullable=False)
+    kind = Column(String(16), nullable=False)
+    target = Column(String(36), nullable=False)
+    attempts = Column(Integer, default=0, nullable=False)
+    due = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    sent = Column(DateTime(timezone=True))
+
+
+class Suppression(Base):
+    __tablename__ = "suppressions"
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id = Column(String(36), ForeignKey("organizations.id"), nullable=False, index=True)
+    owner = Column(String(64), nullable=False)
+    reason = Column(String(256), nullable=False)
+    rule_id = Column(String(64), nullable=False)
+    host = Column(String(64), nullable=False)
+    command_digest = Column(String(64), nullable=False)
+    expires = Column(DateTime(timezone=True), nullable=False)
+    created = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class RuleRevision(Base):
+    __tablename__ = "rule_revisions"
+    organization_id = Column(String(36), ForeignKey("organizations.id"), primary_key=True)
+    rule_id = Column(String(64), primary_key=True)
+    version = Column(Integer, primary_key=True)
+    snapshot = Column(JSON, nullable=False)
+    actor = Column(String(64), nullable=False)
+    created = Column(DateTime(timezone=True), server_default=func.now())

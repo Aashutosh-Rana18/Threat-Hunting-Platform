@@ -11,7 +11,7 @@ function formatAddr(ip: string | null, port: number | null): string {
   return port ? `${short}:${port}` : short;
 }
 
-// THREAT_ONLY_THRESHOLD matches the "SUSPICIOUS" boundary in scoreToClassification -- events
+// THREAT_ONLY_THRESHOLD matches the "MEDIUM" boundary in scoreToClassification -- events
 // scoring below this are everyday telemetry, not something worth an analyst's attention.
 const THREAT_ONLY_THRESHOLD = 50;
 
@@ -131,7 +131,7 @@ export function LiveStream() {
         <div className="flex items-center gap-2">
           <button
             onClick={() => setThreatsOnly((t) => !t)}
-            title={threatsOnly ? 'Showing SUSPICIOUS and above only' : 'Showing all telemetry, including benign events'}
+            title={threatsOnly ? 'Showing MEDIUM and above only' : 'Showing all telemetry, including benign events'}
             className={`flex items-center gap-2 rounded border px-3 py-1.5 text-xs font-mono ${
               threatsOnly
                 ? 'border-threat-critical/50 bg-threat-critical/10 text-threat-critical'
@@ -167,8 +167,7 @@ export function LiveStream() {
         >
           <option value="">All classifications</option>
           <option value="LOW">LOW</option>
-          <option value="MODERATE">MODERATE</option>
-          <option value="SUSPICIOUS">SUSPICIOUS</option>
+          <option value="MEDIUM">MEDIUM</option>
           <option value="HIGH">HIGH</option>
           <option value="CRITICAL">CRITICAL</option>
         </select>
@@ -219,7 +218,7 @@ export function LiveStream() {
                   <td className="whitespace-nowrap px-4 py-2 font-mono text-xs text-muted" title={e.source_ip || ''}>{formatAddr(e.source_ip, e.source_port)}</td>
                   <td className="whitespace-nowrap px-4 py-2 font-mono text-xs text-muted" title={e.destination_ip || ''}>{formatAddr(e.destination_ip, e.destination_port)}</td>
                   <td className="whitespace-nowrap px-4 py-2 text-xs text-muted">{e.protocol ? e.protocol.toUpperCase() : '—'}</td>
-                  <td className="whitespace-nowrap px-4 py-2 text-xs text-threat-suspicious">{e.detection_rule || '—'}</td>
+                  <td className="whitespace-nowrap px-4 py-2 text-xs text-threat-medium">{e.detection_rule || '—'}</td>
                   <td className="whitespace-nowrap px-4 py-2 font-mono text-xs text-muted">{e.attack_technique || '—'}</td>
                   <td className="whitespace-nowrap px-4 py-2 text-xs">
                     {e.threat_indicator_match ? (
@@ -265,6 +264,10 @@ export function LiveStream() {
                         <div>event_id: <span className="break-all text-ink">{e.id}</span></div>
                         <div>status: <span className="text-ink">{e.status}</span></div>
                         <div>severity (raw rule field): <span className="text-ink">{e.severity}</span></div>
+                        <div className="col-span-4">
+                          {e.score_reasons?.map((r, i) => <div key={i}>{r.label} <strong>{r.points} pts</strong></div>)}
+                          {e.source === 'cicflowmeter' && (e.flow_model ? 'Experimental · ' + e.flow_model + ' / ' + e.anomaly_score + '/100' : 'ML offline')}
+                        </div>
                         <div>statistical_score: <span className="text-ink">{e.statistical_score.toFixed(1)}</span></div>
                         <div>behavior_score: <span className="text-ink">{e.behavior_score.toFixed(1)}</span></div>
                         <div>entity_risk: <span className="text-ink">{e.entity_risk.toFixed(1)}</span></div>

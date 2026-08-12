@@ -77,7 +77,10 @@ class Event(Base):
 
     # analytics.*
     statistical_score = Column(Float, default=0.0)
-    anomaly_score = Column(Float, default=0.0)
+    anomaly_score = Column(Float, nullable=True)
+    metadata_v2 = Column(JSON)
+    score_reasons = Column(JSON)
+    flow_model = Column(String(64))
     behavior_score = Column(Float, default=0.0)
     entity_risk = Column(Float, default=0.0)
     threat_score = Column(Float, default=0.0)
@@ -101,6 +104,7 @@ class DeadLetterEvent(Base):
     __tablename__ = "dead_letter_events"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id = Column(String(36), ForeignKey("organizations.id"), index=True)
     raw_payload = Column(JSON, nullable=True)
     error_reason = Column(Text, nullable=True)
     failed_at = Column(DateTime(timezone=True), server_default=func.now())

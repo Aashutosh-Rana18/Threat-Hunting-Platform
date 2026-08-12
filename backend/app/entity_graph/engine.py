@@ -39,19 +39,46 @@ def _risk_delta_for_event(threat_score: float) -> float:
     return (threat_score - NOISE_FLOOR_SCORE) * 0.3  # only the excess above the noise floor counts
 
 
-def upsert_entity(db: Session, entity_type: str, entity_key: str, display_label: str | None = None) -> Entity:
-    entity = db.query(Entity).filter(Entity.entity_type == entity_type, Entity.entity_key == entity_key).first()
+def upsert_entity(db: Session, entity_type: str, entity_key: str, organization_id: str | None, display_label: str | None = None) -> Entity:
+    """Looks up (or creates) an Entity scoped to organization_id. Without this
+    scoping, two different organizations whose telemetry happens to reference
+    the same entity_key -- e.g. two unrelated companies each having a machine
+    literally named "DESKTOP-01", which is common -- would silently share one
+    Entity row: one org's risk score gets contaminated by the other org's
+    activity, and the second org's own dashboard would show nothing for that
+    host at all, since it isn't the entity's "owner"."""
+    cache = db.info.get("batch_entities")
+    identity = organization_id, entity_type, entity_key
+    if cache is not None and identity in cache:
+        return cache[identity]
+    entity = (
+        db.query(Entity)
+        .filter(Entity.entity_type == entity_type, Entity.entity_key == entity_key, Entity.organization_id == organization_id)
+        .first()
+    )
     if not entity:
-        entity = Entity(entity_type=entity_type, entity_key=entity_key, display_label=display_label or entity_key, risk_score=0.0)
+        entity = Entity(
+            entity_type=entity_type, entity_key=entity_key, organization_id=organization_id,
+            display_label=display_label or entity_key, risk_score=0.0,
+        )
         db.add(entity)
         db.flush()
+    if cache is not None:
+        cache[identity] = entity
     return entity
 
 
 def link_entities(db: Session, source: Entity, target: Entity, relationship_type: str, event_id: str | None = None) -> None:
+    seen = db.info.get("batch_links")
+    if seen is not None:
+        identity = source.organization_id, source.id, target.id, relationship_type
+        if identity in seen:
+            return
+        seen.add(identity)
     existing = (
         db.query(EntityRelationship)
         .filter(
+            EntityRelationship.organization_id == source.organization_id,
             EntityRelationship.source_entity_id == source.id,
             EntityRelationship.target_entity_id == target.id,
             EntityRelationship.relationship_type == relationship_type,
@@ -59,7 +86,7 @@ def link_entities(db: Session, source: Entity, target: Entity, relationship_type
         .first()
     )
     if not existing:
-        db.add(EntityRelationship(
+        db.add(EntityRelationship(organization_id=source.organization_id,
             source_entity_id=source.id, target_entity_id=target.id,
             relationship_type=relationship_type, event_id=event_id,
         ))
@@ -71,7 +98,7 @@ def bump_risk(db: Session, entity: Entity, delta: float) -> None:
     entity.last_updated = datetime.now(timezone.utc)
 
 
-def update_graph_for_event(db: Session, normalized: dict, event_id: str, threat_score: float) -> dict:
+def update_graph_for_event(db: Session, normalized: dict, event_id: str, threat_score: float, organization_id: str | None = None) -> dict:
     """
     Build/refresh entity nodes and relationships implied by a normalized event.
     Returns the max entity risk touched, for use by the scoring engine.
@@ -82,37 +109,37 @@ def update_graph_for_event(db: Session, normalized: dict, event_id: str, threat_
     user_entity = host_entity = process_entity = src_ip_entity = dst_ip_entity = domain_entity = None
 
     if normalized.get("user_id_token"):
-        user_entity = upsert_entity(db, "USER", normalized["user_id_token"])
+        user_entity = upsert_entity(db, "USER", normalized["user_id_token"], organization_id)
         bump_risk(db, user_entity, risk_delta)
         touched_entities.append(user_entity)
 
     if normalized.get("host_id"):
-        host_entity = upsert_entity(db, "HOST", normalized["host_id"])
+        host_entity = upsert_entity(db, "HOST", normalized["host_id"], organization_id)
         bump_risk(db, host_entity, risk_delta)
         touched_entities.append(host_entity)
 
     if normalized.get("process_name") and host_entity:
-        process_entity = upsert_entity(db, "PROCESS", f"{normalized['host_id']}:{normalized['process_name']}", normalized["process_name"])
+        process_entity = upsert_entity(db, "PROCESS", f"{normalized['host_id']}:{normalized['process_name']}", organization_id, normalized["process_name"])
         bump_risk(db, process_entity, risk_delta)
         touched_entities.append(process_entity)
 
     if normalized.get("destination_ip_token"):
-        dst_ip_entity = upsert_entity(db, "IP", normalized["destination_ip_token"])
+        dst_ip_entity = upsert_entity(db, "IP", normalized["destination_ip_token"], organization_id)
         bump_risk(db, dst_ip_entity, risk_delta)
         touched_entities.append(dst_ip_entity)
 
     if normalized.get("source_ip_token"):
-        src_ip_entity = upsert_entity(db, "IP", normalized["source_ip_token"])
+        src_ip_entity = upsert_entity(db, "IP", normalized["source_ip_token"], organization_id)
         bump_risk(db, src_ip_entity, risk_delta)
         touched_entities.append(src_ip_entity)
 
     if normalized.get("dns_query"):
-        domain_entity = upsert_entity(db, "DOMAIN", normalized["dns_query"])
+        domain_entity = upsert_entity(db, "DOMAIN", normalized["dns_query"], organization_id)
         bump_risk(db, domain_entity, risk_delta)
         touched_entities.append(domain_entity)
 
     if normalized.get("file_hash_sha256"):
-        file_entity = upsert_entity(db, "FILE", normalized["file_hash_sha256"])
+        file_entity = upsert_entity(db, "FILE", normalized["file_hash_sha256"], organization_id)
         bump_risk(db, file_entity, risk_delta)
         touched_entities.append(file_entity)
 
@@ -127,6 +154,7 @@ def update_graph_for_event(db: Session, normalized: dict, event_id: str, threat_
     if src_ip_entity and host_entity:
         link_entities(db, src_ip_entity, host_entity, "CONNECTED_TO", event_id)
 
-    db.flush()
+    if "batch_entities" not in db.info:
+        db.flush()
     max_risk = max((e.risk_score for e in touched_entities), default=0.0)
     return {"max_entity_risk": max_risk, "touched_entity_ids": [e.id for e in touched_entities]}

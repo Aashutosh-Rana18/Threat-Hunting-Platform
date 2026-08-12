@@ -1,0 +1,25 @@
+# Explicit deployment overlay. No production listener starts in the QA workflow.
+services:
+  postgres:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  opensearch:
+    ports: !reset []
+  backend:
+    ports: !reset []
+    environment: &tls
+      ENV: production
+      TLS_GATEWAY: "true"
+      ALLOWED_ORIGINS: https://localhost
+      COLLECTOR_INGEST_KEY: ""
+  worker:
+    environment: *tls
+  frontend:
+    ports: !reset []
+    build:
+      args:
+        VITE_API_BASE_URL: https://localhost
+        VITE_WS_BASE_URL: wss://localhost
+  caddy:
+    ports: !override ["127.0.0.1:443:443"]

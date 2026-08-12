@@ -15,34 +15,38 @@ METRICS = ["unique_destinations", "event_count", "process_count"]
 DRIFT_THRESHOLD_RATIO = 1.5  # current/baseline >= this ratio is flagged as drift
 
 
-def _compute_metric(db: Session, host_id: str, metric: str, start: datetime, end: datetime) -> float:
+def _compute_metric(db: Session, host_id: str, organization_id: str | None, metric: str, start: datetime, end: datetime) -> float:
     if metric == "unique_destinations":
         return float(db.query(func.count(func.distinct(Event.destination_ip_token))).filter(
-            Event.host_id == host_id, Event.ingestion_timestamp >= start, Event.ingestion_timestamp < end,
+            Event.host_id == host_id, Event.organization_id == organization_id,
+            Event.ingestion_timestamp >= start, Event.ingestion_timestamp < end,
             Event.destination_ip_token.isnot(None),
         ).scalar() or 0)
     if metric == "event_count":
         return float(db.query(func.count(Event.id)).filter(
-            Event.host_id == host_id, Event.ingestion_timestamp >= start, Event.ingestion_timestamp < end,
+            Event.host_id == host_id, Event.organization_id == organization_id,
+            Event.ingestion_timestamp >= start, Event.ingestion_timestamp < end,
         ).scalar() or 0)
     if metric == "process_count":
         return float(db.query(func.count(func.distinct(Event.process_name))).filter(
-            Event.host_id == host_id, Event.ingestion_timestamp >= start, Event.ingestion_timestamp < end,
+            Event.host_id == host_id, Event.organization_id == organization_id,
+            Event.ingestion_timestamp >= start, Event.ingestion_timestamp < end,
             Event.process_name.isnot(None),
         ).scalar() or 0)
     raise ValueError(f"Unknown metric {metric}")
 
 
-def snapshot_baseline(db: Session, host_id: str, window_days: int = 14) -> list[BaselineSnapshot]:
+def snapshot_baseline(db: Session, host_id: str, organization_id: str | None = None, window_days: int = 14) -> list[BaselineSnapshot]:
     """Computes and stores the current baseline for a host over a trailing window."""
     end = datetime.now(timezone.utc)
     start = end - timedelta(days=window_days)
     snapshots = []
     for metric in METRICS:
-        value = _compute_metric(db, host_id, metric, start, end)
+        value = _compute_metric(db, host_id, organization_id, metric, start, end)
         # average per day so windows of different lengths remain comparable
         daily_avg = value / max(window_days, 1)
         snap = BaselineSnapshot(
+            organization_id=organization_id,
             entity_type="HOST", entity_key=host_id, metric_name=metric,
             baseline_value=daily_avg, window_start=start, window_end=end,
         )
@@ -52,8 +56,11 @@ def snapshot_baseline(db: Session, host_id: str, window_days: int = 14) -> list[
     return snapshots
 
 
-def check_drift(db: Session, host_id: str, recent_days: int = 1) -> dict:
-    """Compares the most recent baseline snapshot per metric against current short-window activity."""
+def check_drift(db: Session, host_id: str, organization_id: str | None = None, recent_days: int = 1) -> dict:
+    """Compares the most recent baseline snapshot per metric against current short-window activity.
+    Both the stored baseline and the current-window computation are scoped to
+    organization_id so one tenant's behavioral profile is never compared
+    against -- or leaked to -- another tenant querying the same host_id."""
     results = []
     end = datetime.now(timezone.utc)
     start = end - timedelta(days=recent_days)
@@ -61,11 +68,15 @@ def check_drift(db: Session, host_id: str, recent_days: int = 1) -> dict:
     for metric in METRICS:
         prior = (
             db.query(BaselineSnapshot)
-            .filter(BaselineSnapshot.entity_key == host_id, BaselineSnapshot.metric_name == metric)
+            .filter(
+                BaselineSnapshot.entity_key == host_id,
+                BaselineSnapshot.organization_id == organization_id,
+                BaselineSnapshot.metric_name == metric,
+            )
             .order_by(BaselineSnapshot.computed_at.desc())
             .first()
         )
-        current_total = _compute_metric(db, host_id, metric, start, end)
+        current_total = _compute_metric(db, host_id, organization_id, metric, start, end)
         current_daily = current_total / max(recent_days, 1)
 
         if not prior:

@@ -5,7 +5,7 @@ import { CytoscapeGraph } from '../components/CytoscapeGraph';
 
 function riskColor(score: number): string {
   if (score >= 70) return 'text-threat-critical';
-  if (score >= 40) return 'text-threat-suspicious';
+  if (score >= 40) return 'text-threat-medium';
   return 'text-muted';
 }
 

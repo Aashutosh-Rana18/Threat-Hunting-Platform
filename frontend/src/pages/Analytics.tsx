@@ -1,7 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 
 export function Analytics() {
+  const [flows, setFlows] = useState<Awaited<ReturnType<typeof api.flows>>>();
+  useEffect(() => {
+    const load = () => api.flows().then(setFlows).catch(() => setFlows(undefined));
+    load();
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, []);
   const [hostId, setHostId] = useState('');
   const [anomaly, setAnomaly] = useState<any>(null);
   const [drift, setDrift] = useState<any>(null);
@@ -37,6 +44,22 @@ export function Analytics() {
         </p>
       </div>
 
+      <section className="rounded-lg border border-hairline bg-panel p-4">
+        <h2 className="text-sm font-semibold text-ink">Flow risk / {flows?.status ?? 'Checking model...'}</h2>
+        <div className="my-3 rounded-md border border-amber-400/30 bg-amber-400/5 px-3 py-2 text-xs text-ink">
+          <strong className="text-amber-400">Experimental ML</strong>
+          <p className="mt-1">Flow scores are for review only. They cannot raise alert priority or trigger a response.</p>
+          {flows?.threshold != null && <p className="mt-1 text-muted">Review threshold {flows.threshold} / 100 · Latest 20 flows</p>}
+        </div>
+        {flows?.drift && <p className="mb-3 text-xs text-muted">Score drift · {flows.drift.state}
+          {flows.drift.psi != null ? ' · PSI ' + flows.drift.psi + ' across two 200-flow windows' :
+            flows.drift.samples != null ? ' · ' + flows.drift.samples + ' of 400 scores' : ''}
+        </p>}
+        {flows?.flows.map((f, i) => <div key={i} className="flex justify-between text-xs font-mono py-1">
+          <time>{new Date(f.time).toLocaleString()}</time><span>{f.host}</span>
+          <span className={f.flagged ? 'text-threat-high' : 'text-muted'}>{f.score == null ? 'Unscored' : f.score.toFixed(1)} {f.flagged && 'REVIEW'}</span>
+        </div>)}
+      </section>
       <div className="flex gap-2">
         <input
           value={hostId}
@@ -57,7 +80,7 @@ export function Analytics() {
         <div className="rounded-lg border border-hairline bg-panel p-5">
           <h2 className="mb-3 text-sm font-medium text-ink">ML Anomaly Score</h2>
           {anomaly.status === 'INSUFFICIENT_DATA' ? (
-            <p className="text-sm text-threat-moderate">{anomaly.explanation?.[0]}</p>
+            <p className="text-sm text-threat-medium">{anomaly.explanation?.[0]}</p>
           ) : (
             <>
               <div className="mb-3 flex items-center gap-4">

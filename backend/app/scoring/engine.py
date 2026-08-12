@@ -8,7 +8,6 @@ WEIGHTS = {
     "ioc_match": 20,
     "rule_severity": {"LOW": 5, "MEDIUM": 12, "HIGH": 20, "CRITICAL": 25},
     "statistical_deviation": 15,   # scaled by statistical score/100
-    "anomaly_evidence": 15,        # scaled by anomaly score/100
     "behavioral_correlation": 20,  # scaled by behavior score/100
     "entity_risk": 12,             # scaled by entity risk/100
     "recency_bonus": 5,
@@ -36,9 +35,7 @@ def classify(score: float) -> str:
     if score >= 70:
         return "HIGH"
     if score >= 50:
-        return "SUSPICIOUS"
-    if score >= 30:
-        return "MODERATE"
+        return "MEDIUM"
     return "LOW"
 
 
@@ -71,9 +68,8 @@ def compute_threat_score(
         reasons.append({"label": "Statistical baseline deviation / rare behavior", "points": round(contribution, 1)})
 
     if anomaly_score > 0:
-        contribution = WEIGHTS["anomaly_evidence"] * (anomaly_score / 100)
-        total += contribution
-        reasons.append({"label": "ML anomaly evidence (Isolation Forest)", "points": round(contribution, 1)})
+        # Keep this signal visible without affecting priority, entity risk or incident severity.
+        reasons.append({"label": f"Experimental flow score {anomaly_score:g}/100 (informational)", "points": 0})
 
     if behavior_score > 0:
         contribution = WEIGHTS["behavioral_correlation"] * (behavior_score / 100)
@@ -89,7 +85,11 @@ def compute_threat_score(
         total += WEIGHTS["recency_bonus"]
         reasons.append({"label": "Recent activity (within active investigation window)", "points": WEIGHTS["recency_bonus"]})
 
-    final_score = round(min(total, 100.0), 1)
+    floor = {"MEDIUM": 50, "HIGH": 70, "CRITICAL": 85}.get(top_severity["severity"], 0) if rule_matches else 0
+    total = round(sum(r["points"] for r in reasons), 1)
+    final_score = round(max(floor, min(total, 100.0)), 1)
+    if final_score != total:
+        reasons.append({"label": "Severity minimum" if total < floor else "Score cap", "points": round(final_score - total, 1)})
     return {
         "threat_score": final_score,
         "classification": classify(final_score),

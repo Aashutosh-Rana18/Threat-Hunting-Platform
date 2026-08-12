@@ -13,6 +13,7 @@ MAX_PRIORITY_ADJUSTMENT = 8.0  # points, bounded — memory nudges, never overri
 
 def record_outcome(
     db: Session, pattern_signature: str, outcome: str,
+    organization_id: str | None = None,
     entity_type: str | None = None, entity_key: str | None = None,
     analyst_comment: str | None = None, related_lead_id: str | None = None,
 ) -> HuntMemory:
@@ -21,7 +22,11 @@ def record_outcome(
 
     existing = (
         db.query(HuntMemory)
-        .filter(HuntMemory.pattern_signature == pattern_signature, HuntMemory.entity_key == entity_key)
+        .filter(
+            HuntMemory.pattern_signature == pattern_signature,
+            HuntMemory.entity_key == entity_key,
+            HuntMemory.organization_id == organization_id,
+        )
         .first()
     )
     if existing:
@@ -33,6 +38,7 @@ def record_outcome(
         return existing
 
     record = HuntMemory(
+        organization_id=organization_id,
         pattern_signature=pattern_signature, entity_type=entity_type, entity_key=entity_key,
         outcome=outcome, analyst_comment=analyst_comment, related_lead_id=related_lead_id, occurrence_count=1,
     )
@@ -42,9 +48,15 @@ def record_outcome(
     return record
 
 
-def get_context(db: Session, pattern_signature: str, entity_key: str | None = None) -> dict | None:
-    """Returns prior investigation context for a pattern, if any exists."""
-    q = db.query(HuntMemory).filter(HuntMemory.pattern_signature == pattern_signature)
+def get_context(db: Session, pattern_signature: str, organization_id: str | None = None, entity_key: str | None = None) -> dict | None:
+    """Returns prior investigation context for a pattern, if any exists. Always
+    scoped to organization_id -- one tenant's investigation history/comments
+    must never surface to another tenant, even for an identical pattern
+    signature or entity key."""
+    q = db.query(HuntMemory).filter(
+        HuntMemory.pattern_signature == pattern_signature,
+        HuntMemory.organization_id == organization_id,
+    )
     if entity_key:
         q = q.filter(HuntMemory.entity_key == entity_key)
     record = q.order_by(HuntMemory.updated_at.desc()).first()
@@ -58,14 +70,14 @@ def get_context(db: Session, pattern_signature: str, entity_key: str | None = No
     }
 
 
-def priority_adjustment(db: Session, pattern_signature: str, entity_key: str | None = None) -> tuple[float, str | None]:
+def priority_adjustment(db: Session, pattern_signature: str, organization_id: str | None = None, entity_key: str | None = None) -> tuple[float, str | None]:
     """
     Returns (adjustment, reason). Bounded nudge only — never suppresses a detection outright.
     Confirmed-malicious history nudges score UP; a single prior false-positive nudges it
     DOWN slightly (never to zero), since repeated confirmed FPs for the exact same pattern
     on the exact same entity are informative but not authoritative.
     """
-    context = get_context(db, pattern_signature, entity_key)
+    context = get_context(db, pattern_signature, organization_id, entity_key)
     if not context:
         return 0.0, None
 

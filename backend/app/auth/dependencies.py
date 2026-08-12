@@ -1,4 +1,7 @@
+import hashlib
 import hmac
+from app.models.security import CollectorCredential
+from app.security.audit import log_action
 
 from fastapi import Depends, HTTPException, status, Header
 from fastapi.security import OAuth2PasswordBearer
@@ -40,10 +43,20 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
 def require_permission(permission: str):
     """FastAPI dependency factory enforcing RBAC via the permission matrix."""
 
-    def _checker(current_user: User = Depends(get_current_user)) -> User:
+    def _checker(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> User:
+        # Users who self-enrolled into an existing organization via signup
+        # (see auth_routes.signup_verify) can authenticate -- so the frontend
+        # can show them a "pending approval" state -- but have no permissions
+        # at all until an admin of that organization approves them.
+        if not current_user.is_approved:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your account is pending approval by an administrator of your organization",
+            )
         role = Role(current_user.role.value if hasattr(current_user.role, "value") else current_user.role)
         allowed = ROLE_PERMISSIONS.get(role, set())
         if permission not in allowed:
+            log_action(db, current_user.username, "ACCESS_DENIED", target=permission)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Role '{role.value}' lacks permission '{permission}'",
@@ -68,9 +81,21 @@ def require_collector_or_user(permission: str):
         token: str | None = Depends(OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)),
         db: Session = Depends(get_db),
     ):
-        if settings.COLLECTOR_INGEST_KEY and x_ingest_key and hmac.compare_digest(x_ingest_key, settings.COLLECTOR_INGEST_KEY):
-            # Shared legacy key -- until per-organization collector keys exist (Step 4),
-            # telemetry from this key is attributed to the Default Organization.
+        if x_ingest_key and x_ingest_key.startswith("thap2_"):
+            digest = hashlib.sha256(x_ingest_key.encode()).hexdigest()
+            key = db.query(CollectorCredential).filter_by(digest=digest, revoked=False).first()
+            if not key:
+                raise HTTPException(401, "Unknown or revoked collector")
+            return dict(organization_id=key.organization_id, collector_id=key.id, source=key.source,
+                        username=key.id, auth_type="collector")
+        if settings.ENV.lower() != "production" and settings.COLLECTOR_INGEST_KEY and x_ingest_key and hmac.compare_digest(x_ingest_key, settings.COLLECTOR_INGEST_KEY):
+            # One configured organization per deployment key.
+            if settings.COLLECTOR_ORGANIZATION_ID:
+                from app.models.organization import Organization
+                org = db.get(Organization, settings.COLLECTOR_ORGANIZATION_ID)
+                if not org:
+                    raise HTTPException(403, "Collector organization unavailable")
+                return {"auth_type": "collector", "username": "collector-agent", "organization_id": org.id}
             default_org = ensure_default_organization(db)
             return {"auth_type": "collector", "username": "collector-agent", "organization_id": default_org.id}
 
@@ -85,8 +110,11 @@ def require_collector_or_user(permission: str):
         user = db.query(User).filter(User.username == payload.get("sub")).first()
         if user is None or not user.is_active:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid credentials")
+        if not user.is_approved:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Account pending approval by an administrator")
         role = Role(user.role.value if hasattr(user.role, "value") else user.role)
         if permission not in ROLE_PERMISSIONS.get(role, set()):
+            log_action(db, user.username, "ACCESS_DENIED", target=permission)
             raise HTTPException(status.HTTP_403_FORBIDDEN, f"Role '{role.value}' lacks permission '{permission}'")
         return {"auth_type": "user", "username": user.username, "organization_id": user.organization_id}
 

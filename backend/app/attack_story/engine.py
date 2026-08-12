@@ -15,14 +15,14 @@ STAGE_NARRATIVE = {
 }
 
 
-def build_attack_story(db: Session, correlation: dict, threat_score_result: dict) -> AttackStory:
-    events = db.query(Event).filter(Event.id.in_(correlation["event_ids"])).order_by(Event.ingestion_timestamp.asc()).all()
+def build_attack_story(db: Session, correlation: dict, threat_score_result: dict, organization_id: str | None) -> AttackStory:
+    events = db.query(Event).filter(Event.id.in_(correlation["event_ids"]), Event.organization_id == organization_id).order_by(Event.original_timestamp.asc(), Event.ingestion_timestamp.asc()).all()
     stage_events = correlation.get("stage_events", {})
 
     narrative = []
     for stage in correlation["stages"]:
-        stage_evs = sorted(stage_events.get(stage, []), key=lambda e: e.ingestion_timestamp)
-        stage_time = stage_evs[0].ingestion_timestamp if stage_evs else (events[0].ingestion_timestamp if events else None)
+        stage_evs = sorted(stage_events.get(stage, []), key=lambda e: e.original_timestamp)
+        stage_time = stage_evs[0].original_timestamp if stage_evs else (events[0].original_timestamp if events else None)
         narrative.append({
             "time": stage_time.isoformat() if stage_time else None,
             "description": STAGE_NARRATIVE.get(stage, stage),
@@ -33,6 +33,7 @@ def build_attack_story(db: Session, correlation: dict, threat_score_result: dict
 
     story = AttackStory(
         id=str(uuid.uuid4()),
+        organization_id=organization_id,
         affected_entities=[correlation["host_id"]],
         start_time=correlation["start_time"],
         end_time=correlation["end_time"],
@@ -41,15 +42,19 @@ def build_attack_story(db: Session, correlation: dict, threat_score_result: dict
         attack_techniques=list(techniques) or tactics,
         confidence=min(0.5 + 0.1 * len(correlation["stages"]), 0.95),
         threat_score=threat_score_result["threat_score"],
-        narrative=narrative,
+        narrative=sorted(narrative, key=lambda n: n["time"] or ""),
     )
     db.add(story)
     db.flush()
     return story
 
 
-def create_investigation_lead(db: Session, story: AttackStory, correlation: dict, threat_score_result: dict) -> InvestigationLead:
-    events = db.query(Event).filter(Event.id.in_(correlation["event_ids"])).all()
+def create_investigation_lead(db: Session, story: AttackStory, correlation: dict, threat_score_result: dict, organization_id: str | None) -> InvestigationLead:
+    # Re-scoped by organization_id for the same reason build_attack_story is:
+    # correlation["event_ids"] comes from correlate_host_sequence, which is
+    # itself now org-scoped, but re-filtering here means this function stays
+    # correct even if called with an unscoped correlation dict from elsewhere.
+    events = db.query(Event).filter(Event.id.in_(correlation["event_ids"]), Event.organization_id == organization_id).all()
     hosts = sorted({e.host_id for e in events if e.host_id})
     users = sorted({e.user_id_token for e in events if e.user_id_token})
     processes = sorted({e.process_name for e in events if e.process_name})
@@ -57,6 +62,7 @@ def create_investigation_lead(db: Session, story: AttackStory, correlation: dict
 
     lead = InvestigationLead(
         id=str(uuid.uuid4()),
+        organization_id=organization_id,
         title=f"Correlated suspicious activity on {correlation['host_id']}",
         priority=threat_score_result["classification"],
         threat_score=threat_score_result["threat_score"],

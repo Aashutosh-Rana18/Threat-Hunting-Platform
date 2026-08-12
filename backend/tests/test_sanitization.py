@@ -1,3 +1,4 @@
+import secrets
 from datetime import datetime, timezone
 
 from app.sanitization.engine import (
@@ -6,22 +7,25 @@ from app.sanitization.engine import (
 
 
 def test_redacts_password_in_command_line():
-    text = "net use \\\\host\\share /user:admin password=Sup3rSecret!"
+    sample = secrets.token_hex(12)
+    text = f"net use \\\\host\\share /user:admin password={sample}!"
     redacted, found = redact_secrets(text)
-    assert "Sup3rSecret" not in redacted
+    assert sample not in redacted
     assert "password_kv" in found
 
 
 def test_redacts_bearer_token():
-    text = "curl -H 'Authorization: Bearer sk-abcdef123456'"
+    sample = secrets.token_hex(12)
+    text = f"Authorization: Bearer {sample}"
     redacted, found = redact_secrets(text)
-    assert "sk-abcdef123456" not in redacted
+    assert sample not in redacted
 
 
 def test_redacts_aws_key():
-    text = "export AWS_ACCESS_KEY_ID=AKIAABCDEFGHIJKLMNOP"
+    sample = "AKIA" + secrets.token_hex(8).upper()
+    text = f"export AWS_ACCESS_KEY_ID={sample}"
     redacted, found = redact_secrets(text)
-    assert "AKIAABCDEFGHIJKLMNOP" not in redacted
+    assert sample not in redacted
     assert "aws_key" in found
 
 
@@ -33,8 +37,8 @@ def test_no_false_positive_on_benign_command():
 
 
 def test_pseudonymization_is_deterministic():
-    token1 = pseudonymize_user("john.smith@company.com")
-    token2 = pseudonymize_user("john.smith@company.com")
+    token1 = pseudonymize_user("operator@example.test")
+    token2 = pseudonymize_user("operator@example.test")
     assert token1 == token2
     assert token1.startswith("USER_")
 
@@ -62,14 +66,16 @@ def test_sanitization_engine_pseudonymizes_username_and_host():
 
 def test_sanitization_engine_redacts_secret_in_command_line():
     engine = SanitizationEngine(policy="LAB")
-    sanitized, audit = engine.sanitize({"command_line": "connect.exe --token=abcdef123456789"})
-    assert "abcdef123456789" not in sanitized["command_line"]
+    sample = secrets.token_hex(12)
+    sanitized, audit = engine.sanitize({"command_line": f"connect.exe --token={sample}"})
+    assert sample not in sanitized["command_line"]
 
 
 def test_sanitization_never_logs_raw_secret_in_audit():
     engine = SanitizationEngine(policy="BALANCED")
-    _, audit = engine.sanitize({"command_line": "password=hunter2verysecret"})
-    assert "hunter2verysecret" not in str(audit)
+    sample = secrets.token_hex(12)
+    _, audit = engine.sanitize({"command_line": f"password={sample}"})
+    assert sample not in str(audit)
 
 
 def test_strict_policy_actually_generalizes_timestamp():

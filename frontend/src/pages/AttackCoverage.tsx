@@ -1,10 +1,15 @@
 import { useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
+import { api, type Rule } from '../lib/api';
 
 export function AttackCoverage() {
+  const admin = useAuth().user?.role === 'ADMIN';
+  const [rules, setRules] = useState<Rule[]>([]);
+  const [notice, setNotice] = useState('');
   const [gaps, setGaps] = useState<any>(null);
 
   useEffect(() => {
+    api.rules().then(setRules);
     api.detectionGaps(30).then(setGaps);
   }, []);
 
@@ -53,7 +58,7 @@ export function AttackCoverage() {
         </div>
 
         <div className="rounded-lg border border-hairline bg-panel p-4">
-          <h2 className="mb-3 text-sm font-medium text-threat-suspicious">Weak Coverage</h2>
+          <h2 className="mb-3 text-sm font-medium text-threat-medium">Weak Coverage</h2>
           <div className="space-y-2">
             {gaps.weak_coverage.map((g: any) => (
               <div key={g.technique} className="text-xs">
@@ -79,6 +84,31 @@ export function AttackCoverage() {
         </div>
       </div>
 
+      <section className="rounded-lg border border-hairline bg-panel p-4 space-y-3">
+        <h2 className="text-sm font-medium">Detection rules</h2>
+        <p className="text-xs text-signal" role="status">{notice}</p>
+        {rules.map(r => <form key={r.rule_id} className="flex flex-wrap items-center gap-3 border-t border-hairline pt-3 text-xs"
+          onSubmit={async e => {
+            e.preventDefault();
+            const data = new FormData(e.currentTarget);
+            try {
+              await api.saveRule({...r, enabled: data.has('enabled'), severity: String(data.get('severity')),
+                threshold: r.threshold ? Number(data.get('threshold')) : null,
+                window_seconds: r.window_seconds ? Number(data.get('window')) : null});
+              setGaps(await api.detectionGaps(30));
+              setNotice('Saved ' + r.rule_name);
+            } catch (err) { setNotice(String(err)); }
+          }}>
+          <div className="flex-1"><b>{r.rule_name}</b><div className="text-muted">{r.attack_tactic} / {r.attack_technique_id}</div></div>
+          {r.threshold && <label>Threshold <input disabled={!admin} type="number" min="2" name="threshold" className="w-20 bg-panel-raised p-1" defaultValue={r.threshold}/></label>}
+          {r.window_seconds && <label>Seconds <input disabled={!admin} type="number" min="2" name="window" className="w-20 bg-panel-raised p-1" defaultValue={r.window_seconds}/></label>}
+          <select disabled={!admin} name="severity" className="bg-panel-raised p-1" defaultValue={r.severity}>
+            {['LOW','MEDIUM','HIGH','CRITICAL'].map(s => <option key={s}>{s}</option>)}
+          </select>
+          <label><input disabled={!admin} type="checkbox" name="enabled" defaultChecked={r.enabled}/> Enabled</label>
+          {admin && <button className="rounded bg-signal text-black px-3 py-1">Save</button>}
+        </form>)}
+      </section>
       {gaps.dormant_rules.length > 0 && (
         <div className="rounded-lg border border-hairline bg-panel p-4">
           <h2 className="mb-3 text-sm font-medium text-ink">Dormant Rules (enabled, never fired in window)</h2>

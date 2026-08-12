@@ -1,0 +1,17 @@
+# Keep the upstream entry point and apply the Alpine branch's security fixes.
+ARG BASE=postgres:16-alpine
+FROM ${BASE}
+USER root
+RUN apk upgrade --no-cache
+# The postgres image uses gosu only for its entrypoint user switch.
+# Use Alpine's maintained su-exec with the same user and argv instead.
+ARG POSTGRES_USER_SWITCH=no
+RUN if [ "$POSTGRES_USER_SWITCH" = yes ]; then \
+        test -x /usr/local/bin/gosu && apk add --no-cache su-exec \
+        && test -x /sbin/su-exec && grep -q 'exec gosu postgres' /usr/local/bin/docker-entrypoint.sh \
+        && sed -i 's|exec gosu postgres|exec /sbin/su-exec postgres|' /usr/local/bin/docker-entrypoint.sh \
+        && rm /usr/local/bin/gosu /usr/local/bin/su-exec \
+        && /sbin/su-exec postgres id -u | grep -qv '^0$'; \
+    fi
+ARG RUNTIME_USER=root
+USER ${RUNTIME_USER}

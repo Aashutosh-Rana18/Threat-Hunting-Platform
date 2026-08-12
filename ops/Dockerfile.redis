@@ -1,0 +1,12 @@
+# Retain Redis 7.4 and its existing QA volume UID on a maintained Alpine branch.
+FROM redis:7.4-alpine AS upstream
+FROM alpine:3.24
+RUN apk upgrade --no-cache && apk add --no-cache libssl3 libcrypto3 \
+    && addgroup -S -g 1000 redis && adduser -S -D -H -u 999 -G redis redis \
+    && mkdir /data && chown redis:redis /data
+COPY --from=upstream /usr/local/bin/redis-server /usr/local/bin/redis-cli /usr/local/bin/docker-entrypoint.sh /usr/local/bin/
+USER redis
+WORKDIR /data
+RUN redis-server --version && redis-cli --version
+ENTRYPOINT ["docker-entrypoint.sh"]
+CMD ["redis-server"]

@@ -1,0 +1,17 @@
+.env*
+.venv
+**/__pycache__
+.pytest_cache
+.ruff_cache
+*.csv
+*.log
+*.db
+*.dump
+*.key
+*.pem
+*.crt
+*.pfx
+*.env
+venv
+build
+dist

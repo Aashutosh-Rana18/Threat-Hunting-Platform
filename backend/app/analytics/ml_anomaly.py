@@ -30,31 +30,31 @@ def _hour_is_unusual(hour: int) -> int:
     return 1 if (hour >= 22 or hour < 6) else 0
 
 
-def extract_entity_features(db: Session, host_id: str, window_hours: int = 24) -> dict:
+def extract_entity_features(db: Session, host_id: str, organization_id: str | None, window_hours: int = 24) -> dict:
     since = datetime.now(timezone.utc) - timedelta(hours=window_hours)
 
     login_count = db.query(func.count(Event.id)).filter(
-        Event.host_id == host_id, Event.event_type == "authentication",
+        Event.host_id == host_id, Event.organization_id == organization_id, Event.event_type == "authentication",
         Event.ingestion_timestamp >= since,
     ).scalar() or 0
 
     failed_auth = db.query(func.count(Event.id)).filter(
-        Event.host_id == host_id, Event.event_action == "logon_failed",
+        Event.host_id == host_id, Event.organization_id == organization_id, Event.event_action == "logon_failed",
         Event.ingestion_timestamp >= since,
     ).scalar() or 0
 
     process_count = db.query(func.count(Event.id)).filter(
-        Event.host_id == host_id, Event.event_type == "process",
+        Event.host_id == host_id, Event.organization_id == organization_id, Event.event_type == "process",
         Event.ingestion_timestamp >= since,
     ).scalar() or 0
 
     unique_destinations = db.query(func.count(func.distinct(Event.destination_ip_token))).filter(
-        Event.host_id == host_id, Event.event_type == "network",
+        Event.host_id == host_id, Event.organization_id == organization_id, Event.event_type == "network",
         Event.ingestion_timestamp >= since,
     ).scalar() or 0
 
     connection_volume = db.query(func.count(Event.id)).filter(
-        Event.host_id == host_id, Event.event_type == "network",
+        Event.host_id == host_id, Event.organization_id == organization_id, Event.event_type == "network",
         Event.ingestion_timestamp >= since,
     ).scalar() or 0
 
@@ -83,24 +83,24 @@ class MLAnomalyEngine:
         self.contamination = contamination
         self.random_state = random_state
 
-    def score_host(self, db: Session, host_id: str, window_hours: int = 24) -> dict:
+    def score_host(self, db: Session, host_id: str, organization_id: str | None, window_hours: int = 24) -> dict:
         since = datetime.now(timezone.utc) - timedelta(hours=window_hours)
         host_ids = [
             r[0] for r in db.query(func.distinct(Event.host_id))
-            .filter(Event.host_id.isnot(None), Event.ingestion_timestamp >= since)
+            .filter(Event.host_id.isnot(None), Event.organization_id == organization_id, Event.ingestion_timestamp >= since)
             .all()
         ]
 
         if len(host_ids) < self.MIN_POPULATION:
             return {
-                "anomaly_score": 0.0,
+                "anomaly_score": None,
                 "status": "INSUFFICIENT_DATA",
                 "population_size": len(host_ids),
                 "model_version": MODEL_VERSION,
                 "explanation": [f"Only {len(host_ids)} hosts observed in window; need >= {self.MIN_POPULATION} for a meaningful model."],
             }
 
-        rows = [extract_entity_features(db, h, window_hours) for h in host_ids]
+        rows = [extract_entity_features(db, h, organization_id, window_hours) for h in host_ids]
         df = pd.DataFrame(rows, columns=FEATURE_COLUMNS)
 
         model = IsolationForest(contamination=self.contamination, random_state=self.random_state, n_estimators=100)
@@ -111,7 +111,7 @@ class MLAnomalyEngine:
         normalized = 100 * (raw_scores.max() - raw_scores) / (raw_scores.max() - raw_scores.min() + 1e-9)
 
         if host_id not in host_ids:
-            target_features = extract_entity_features(db, host_id, window_hours)
+            target_features = extract_entity_features(db, host_id, organization_id, window_hours)
             target_df = pd.DataFrame([target_features], columns=FEATURE_COLUMNS)
             target_raw = model.decision_function(target_df.values)[0]
             target_score = float(100 * (raw_scores.max() - target_raw) / (raw_scores.max() - raw_scores.min() + 1e-9))

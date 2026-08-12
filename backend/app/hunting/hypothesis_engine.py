@@ -34,25 +34,29 @@ def list_templates() -> list[dict]:
     return [{"id": k, **v} for k, v in HYPOTHESIS_TEMPLATES.items()]
 
 
-def _account_compromise(db: Session, params: dict, window_hours: int) -> dict:
+def _account_compromise(db: Session, params: dict, window_hours: int, organization_id: str | None) -> dict:
     user = params["user_id_token"]
     since = datetime.now(timezone.utc) - timedelta(hours=window_hours)
 
     failed_logins = db.query(Event).filter(
-        Event.user_id_token == user, Event.event_action == "logon_failed", Event.ingestion_timestamp >= since,
+        Event.user_id_token == user, Event.organization_id == organization_id,
+        Event.event_action == "logon_failed", Event.ingestion_timestamp >= since,
     ).count()
     rare_processes = db.query(Event).filter(
-        Event.user_id_token == user, Event.event_type == "process",
+        Event.user_id_token == user, Event.organization_id == organization_id, Event.event_type == "process",
         Event.statistical_score >= 15, Event.ingestion_timestamp >= since,
     ).all()
     hosts = [r[0] for r in db.query(func.distinct(Event.host_id)).filter(
-        Event.user_id_token == user, Event.ingestion_timestamp >= since, Event.host_id.isnot(None),
+        Event.user_id_token == user, Event.organization_id == organization_id,
+        Event.ingestion_timestamp >= since, Event.host_id.isnot(None),
     ).all()]
     processes = [r[0] for r in db.query(func.distinct(Event.process_name)).filter(
-        Event.user_id_token == user, Event.ingestion_timestamp >= since, Event.process_name.isnot(None),
+        Event.user_id_token == user, Event.organization_id == organization_id,
+        Event.ingestion_timestamp >= since, Event.process_name.isnot(None),
     ).all()]
     network = db.query(Event).filter(
-        Event.user_id_token == user, Event.event_type == "network", Event.ingestion_timestamp >= since,
+        Event.user_id_token == user, Event.organization_id == organization_id,
+        Event.event_type == "network", Event.ingestion_timestamp >= since,
     ).count()
 
     evidence_found, evidence_missing = [], []
@@ -82,15 +86,17 @@ def _account_compromise(db: Session, params: dict, window_hours: int) -> dict:
     }
 
 
-def _lateral_movement(db: Session, params: dict, window_hours: int) -> dict:
+def _lateral_movement(db: Session, params: dict, window_hours: int, organization_id: str | None) -> dict:
     process_name = params["process_name"]
     since = datetime.now(timezone.utc) - timedelta(hours=window_hours)
 
     hosts = [r[0] for r in db.query(func.distinct(Event.host_id)).filter(
-        Event.process_name == process_name, Event.ingestion_timestamp >= since, Event.host_id.isnot(None),
+        Event.process_name == process_name, Event.organization_id == organization_id,
+        Event.ingestion_timestamp >= since, Event.host_id.isnot(None),
     ).all()]
     users = [r[0] for r in db.query(func.distinct(Event.user_id_token)).filter(
-        Event.process_name == process_name, Event.ingestion_timestamp >= since, Event.user_id_token.isnot(None),
+        Event.process_name == process_name, Event.organization_id == organization_id,
+        Event.ingestion_timestamp >= since, Event.user_id_token.isnot(None),
     ).all()]
 
     evidence_found, evidence_missing = [], []
@@ -116,12 +122,13 @@ def _lateral_movement(db: Session, params: dict, window_hours: int) -> dict:
     }
 
 
-def _data_exfiltration(db: Session, params: dict, window_hours: int) -> dict:
+def _data_exfiltration(db: Session, params: dict, window_hours: int, organization_id: str | None) -> dict:
     host = params["host_id"]
     since = datetime.now(timezone.utc) - timedelta(hours=window_hours)
 
     net_events = db.query(Event).filter(
-        Event.host_id == host, Event.event_type == "network", Event.ingestion_timestamp >= since,
+        Event.host_id == host, Event.organization_id == organization_id,
+        Event.event_type == "network", Event.ingestion_timestamp >= since,
     ).all()
     total_bytes = sum((e.network_bytes_sent or 0) for e in net_events)
     unique_destinations = len({e.destination_ip_token for e in net_events if e.destination_ip_token})
@@ -146,17 +153,18 @@ def _data_exfiltration(db: Session, params: dict, window_hours: int) -> dict:
     }
 
 
-def _persistence_established(db: Session, params: dict, window_hours: int) -> dict:
+def _persistence_established(db: Session, params: dict, window_hours: int, organization_id: str | None) -> dict:
     host = params["host_id"]
     since = datetime.now(timezone.utc) - timedelta(hours=window_hours)
 
     persistence_events = db.query(Event).filter(
-        Event.host_id == host,
+        Event.host_id == host, Event.organization_id == organization_id,
         Event.event_type.in_(["scheduled_task", "registry", "service"]),
         Event.ingestion_timestamp >= since,
     ).all()
     preceding_suspicious = db.query(Event).filter(
-        Event.host_id == host, Event.detection_rule_id.isnot(None), Event.ingestion_timestamp >= since,
+        Event.host_id == host, Event.organization_id == organization_id,
+        Event.detection_rule_id.isnot(None), Event.ingestion_timestamp >= since,
     ).count()
 
     evidence_found, evidence_missing = [], []
@@ -189,7 +197,7 @@ HANDLERS = {
 }
 
 
-def run_hypothesis(db: Session, hypothesis_id: str, params: dict, window_hours: int = 72) -> dict:
+def run_hypothesis(db: Session, hypothesis_id: str, params: dict, window_hours: int = 72, organization_id: str | None = None) -> dict:
     if hypothesis_id not in HYPOTHESIS_TEMPLATES:
         raise ValueError(f"Unknown hypothesis template '{hypothesis_id}'")
 
@@ -198,7 +206,7 @@ def run_hypothesis(db: Session, hypothesis_id: str, params: dict, window_hours: 
     if missing:
         raise ValueError(f"Missing required parameters for '{hypothesis_id}': {missing}")
 
-    result = HANDLERS[hypothesis_id](db, params, window_hours)
+    result = HANDLERS[hypothesis_id](db, params, window_hours, organization_id)
     result["hypothesis_id"] = hypothesis_id
     result["hypothesis_label"] = template["label"]
     result["window_hours"] = window_hours

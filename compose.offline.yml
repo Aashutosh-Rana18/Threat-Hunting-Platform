@@ -1,0 +1,6 @@
+# QA overlay only. Hides the model for one run without altering the artifact.
+services:
+  backend:
+    tmpfs: ["/app/models"]
+  worker:
+    tmpfs: ["/app/models"]
